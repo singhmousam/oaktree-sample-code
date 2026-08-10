@@ -60,7 +60,59 @@ code to that if you want it instead.
 | Key Vault | Holds the storage account key (file share access), JWT signing key, and hashed demo user list |
 | Cosmos DB (Table API) | Stores file metadata |
 | Function App (Elastic Premium, Linux, container) | Scans the share, writes metadata |
-| Container Apps environment + Container App | Hosts the FastAPI UI |
+| Container Apps environment + Container App | Hosts the web app UI (Python or .NET — see below) |
+
+## Two web app implementations, one deployment pipeline
+
+The UI/API layer exists in two languages — pick which one gets deployed
+with `APP_STACK` in `config.env`:
+
+| `APP_STACK` | Directory | Stack |
+|---|---|---|
+| `python` (default) | `fastapi_app/` | FastAPI, Jinja2-style HTML rendering |
+| `dotnet` | `dotnet_app/` | ASP.NET Core 8 Minimal API |
+
+Both implementations are functionally identical: same routes (`/`, `/scan`,
+`/upload`, `/files/{id}/delete`, `/api/files`, `/me`, `/healthz`), same
+reader/writer/admin authorization, same two auth modes (`jwt` / `azuread`),
+and — deliberately — the exact same environment variable names, so
+`deploy.sh` doesn't need stack-specific logic beyond picking which
+directory to build. They also share the same Cosmos table and Key Vault
+secrets: the .NET app's JWT backend uses the identical PBKDF2 hash format
+and JWT claim names ("sub", "role") as the Python one, so tokens and hashed
+credentials are interchangeable between them if you point both at the same
+Key Vault.
+
+### Why Container Apps for the .NET app too (not Azure App Service)
+
+Both Azure App Service (Web App) and Azure Container Apps could host a
+.NET app, and both support the same kind of built-in authentication this
+project uses for `AUTH_MODE=azuread`. The deciding factor here is reuse:
+this project already has a full Container Apps pipeline (ACR build/push,
+managed-identity ACR pull, managed-identity Key Vault references, a
+Container Apps environment) built for the Python app. Pointing the exact
+same pipeline at a different container image is a one-line change
+(`APP_STACK=dotnet`); standing up an App Service Plan and Web App instead
+would mean a second, parallel set of infrastructure and deploy-script logic
+for no functional benefit in this project. If you were starting a
+.NET-only project with no existing Container Apps investment, App Service
+is a perfectly reasonable (arguably simpler) default — you'd skip
+containers entirely and deploy compiled output directly. That trade-off
+didn't apply here.
+
+### A note on testing this one
+
+The Python code throughout this project was tested end-to-end (unit tests
+via FastAPI's TestClient, run in the same sandbox that built it). The .NET
+app could not be: this environment has no .NET SDK and no access to
+NuGet, so `dotnet build`/`dotnet restore` aren't possible here. The code
+was written to mirror the Python app's already-tested logic line-for-line
+(same role hierarchy, same hashing scheme, same claim names, same route
+behavior), and I checked it as carefully as I could without a compiler
+(brace/paren balance, string-literal escaping, package/API names I'm
+confident about) — but you should run `dotnet build` locally, or just let
+`az acr build` compile it as part of `./deploy.sh` (which will fail loudly
+and tell you the line number if something's off), before relying on it.
 
 ## FastAPI app features
 
@@ -72,16 +124,17 @@ code to that if you want it instead.
   file share and records its metadata right away.
 - **Delete a record** — admins only.
 
-Every record shows a `Source` column (`azure-function`, `fastapi-scan`, or
-`fastapi-upload`) so you can see which path produced it.
+Every record shows a `Source` column (`azure-function`, `fastapi-scan`/`dotnet-scan`,
+or `fastapi-upload`/`dotnet-upload`) so you can see which path produced it.
 
-**Auth model for the file share vs. Cosmos:** the FastAPI app talks to
+**Auth model for the file share vs. Cosmos:** the web app talks to
 Cosmos DB using its managed identity directly (OAuth). For the file share,
 it instead reads the storage account key out of **Key Vault** and uses that
 key — access to Key Vault itself is still via managed identity (`Key Vault
 Secrets User` role, read-only), so no key is ever hardcoded or passed
 around. The Function App is unaffected — it still talks to the file share
-with pure OAuth (no key), as before.
+with pure OAuth (no key), as before. This applies identically to both the
+Python and .NET implementations.
 
 ## Authentication & Authorization
 
@@ -233,7 +286,8 @@ this repo; it's a map of what enterprise standards would add on top:
 ## Configure
 
 Edit `config.env` — every value has a comment explaining it. At minimum you
-may want to change `PREFIX` and `LOCATION`.
+may want to change `PREFIX` and `LOCATION`. Set `APP_STACK` to `python` or
+`dotnet` to pick which web app implementation gets deployed.
 
 ## Deploy
 
@@ -343,8 +397,8 @@ charges.
 ## Project layout
 
 ```
-config.env                          deployment parameters (incl. demo user list, AUTH_MODE)
-deploy.sh                           deploy / destroy script (handles both auth modes)
+config.env                          deployment parameters (incl. demo user list, AUTH_MODE, APP_STACK)
+deploy.sh                           deploy / destroy script (handles both auth modes and both stacks)
 docs/azure-ad-setup.md              prerequisites for AUTH_MODE=azuread
 docs/diagrams/                      the three architecture diagrams referenced above
 function_app/                       Azure Function (timer trigger, Python v2 model)
@@ -355,6 +409,13 @@ fastapi_app/auth.py                 facade — picks auth_jwt.py or auth_azuread
 fastapi_app/auth_jwt.py             AUTH_MODE=jwt backend: this app's own login/JWT issuance
 fastapi_app/auth_azuread.py         AUTH_MODE=azuread backend: reads Container Apps' Easy Auth header
 fastapi_app/templates/login.html    sign-in page (AUTH_MODE=jwt only)
+dotnet_app/                         ASP.NET Core 8 Minimal API — functionally identical to fastapi_app/
+dotnet_app/Program.cs               routes (mirrors fastapi_app/main.py)
+dotnet_app/Services/AzureClients.cs shared Key Vault / file share / Cosmos client helpers
+dotnet_app/Services/RoleHierarchy.cs        shared reader/writer/admin role hierarchy
+dotnet_app/Services/JwtCurrentUserProvider.cs   AUTH_MODE=jwt backend
+dotnet_app/Services/AzureAdCurrentUserProvider.cs   AUTH_MODE=azuread backend
+dotnet_app/Services/Templates.cs    HTML rendering (string-built, not Razor — see file comment)
 scripts/upload_to_fileshare.sh      upload local files to the file share
 scripts/simulate_local_ingestion.py fallback: writes metadata to Cosmos DB without the Function
 scripts/generate_users_secret.py    hashes DEMO_USERS for the Key Vault 'app-users' secret (AUTH_MODE=jwt)

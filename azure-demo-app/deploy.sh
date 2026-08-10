@@ -83,9 +83,21 @@ CAE_NAME="cae-${PREFIX}-${SUFFIX}"
 CONTAINERAPP_NAME="ca-${PREFIX}-${SUFFIX}"
 
 FUNC_IMAGE="function-app"
-API_IMAGE="fastapi-app"
 FUNC_IMAGE_TAG="latest"
 API_IMAGE_TAG="latest"
+
+# APP_STACK picks which implementation is built & deployed as the web app —
+# both consume the exact same env vars, Cosmos table, file share, and Key
+# Vault secrets, so switching is just a rebuild/redeploy, no infra changes.
+if [[ "$APP_STACK" == "dotnet" ]]; then
+  API_APP_DIR="${SCRIPT_DIR}/dotnet_app"
+  API_IMAGE="dotnet-app"
+  WEB_APP_PORT="$DOTNET_APP_PORT"
+else
+  API_APP_DIR="${SCRIPT_DIR}/fastapi_app"
+  API_IMAGE="fastapi-app"
+  WEB_APP_PORT="$FASTAPI_PORT"
+fi
 
 log()  { echo -e "\n\033[1;34m==>\033[0m $*"; }
 ok()   { echo -e "\033[1;32m✓\033[0m $*"; }
@@ -299,8 +311,8 @@ build_images() {
   log "Building and pushing the Function App image"
   az acr build -r "$ACR_NAME" -t "${FUNC_IMAGE}:${FUNC_IMAGE_TAG}" "${SCRIPT_DIR}/function_app" -o none
 
-  log "Building and pushing the FastAPI app image"
-  az acr build -r "$ACR_NAME" -t "${API_IMAGE}:${API_IMAGE_TAG}" "${SCRIPT_DIR}/fastapi_app" -o none
+  log "Building and pushing the web app image (${APP_STACK} stack)"
+  az acr build -r "$ACR_NAME" -t "${API_IMAGE}:${API_IMAGE_TAG}" "$API_APP_DIR" -o none
 
   ok "Both images built and pushed to ${ACR_LOGIN_SERVER}"
 }
@@ -347,7 +359,9 @@ deploy_function() {
 }
 
 ###############################################################################
-# 9. Deploy the FastAPI app (Azure Container Apps)
+# 9. Deploy the web app (Azure Container Apps) — Python or .NET per APP_STACK.
+#    See README's "Why Container Apps" section for why this hosting choice
+#    is shared by both stacks instead of putting .NET on Azure App Service.
 ###############################################################################
 deploy_fastapi() {
   log "Ensuring Container Apps extension/providers are ready"
@@ -358,12 +372,12 @@ deploy_fastapi() {
   log "Creating Container Apps environment ${CAE_NAME}"
   az containerapp env create -g "$RG_NAME" -n "$CAE_NAME" -l "$LOCATION" -o none
 
-  log "Creating Container App ${CONTAINERAPP_NAME}"
+  log "Creating Container App ${CONTAINERAPP_NAME} (${APP_STACK} stack)"
   az containerapp create \
     -g "$RG_NAME" -n "$CONTAINERAPP_NAME" \
     --environment "$CAE_NAME" \
     --image "${ACR_LOGIN_SERVER}/${API_IMAGE}:${API_IMAGE_TAG}" \
-    --target-port "$FASTAPI_PORT" \
+    --target-port "$WEB_APP_PORT" \
     --ingress external \
     --registry-server "$ACR_LOGIN_SERVER" \
     --registry-identity "$ID_API_ID" \
@@ -383,7 +397,7 @@ deploy_fastapi() {
     -o none
 
   APP_URL="https://$(az containerapp show -g "$RG_NAME" -n "$CONTAINERAPP_NAME" --query properties.configuration.ingress.fqdn -o tsv)"
-  ok "FastAPI app deployed: ${APP_URL}"
+  ok "Web app deployed (${APP_STACK} stack): ${APP_URL}"
 }
 
 ###############################################################################
@@ -454,7 +468,7 @@ print_summary() {
   echo "  Cosmos DB account   : ${COSMOS_NAME}   (table: ${COSMOS_TABLE_NAME})"
   echo "  ACR                 : ${ACR_LOGIN_SERVER}"
   echo "  Function App        : ${FUNCTION_APP_NAME}  (polls the file share every ${TIMER_SCHEDULE})"
-  echo "  FastAPI app         : ${APP_URL}"
+  echo "  Web app             : ${APP_URL}  (stack: ${APP_STACK})"
   echo "  Auth mode           : ${AUTH_MODE}"
   echo ""
 
