@@ -64,7 +64,7 @@ if [[ -f "$STATE_FILE" ]]; then
   # shellcheck source=/dev/null
   source "$STATE_FILE"
 else
-  SUFFIX="$(LC_ALL=C tr -dc 'a-z0-9' </dev/urandom | head -c 6)"
+  SUFFIX="$(python3 -c "import secrets; print(secrets.token_hex(3))")"
   echo "SUFFIX=${SUFFIX}" > "$STATE_FILE"
 fi
 
