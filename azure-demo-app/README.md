@@ -61,6 +61,10 @@ code to that if you want it instead.
 | Cosmos DB (Table API) | Stores file metadata |
 | Function App (Elastic Premium, Linux, container) | Scans the share, writes metadata |
 | Container Apps environment + Container App | Hosts the web app UI (Python or .NET — see below) |
+| Log Analytics workspace | Backing store for Container Apps logs and Application Insights |
+| Application Insights (workspace-based) | Request/failure/duration telemetry for the Function App |
+| Action group + 7 metric alerts | Email notification when a service's health signal crosses a threshold (optional, see Monitoring section) |
+| Azure Portal dashboard | One view across every service's key metrics |
 
 ## Two web app implementations, one deployment pipeline
 
@@ -275,6 +279,89 @@ this repo; it's a map of what enterprise standards would add on top:
   multi-region replication for resilience, and a real change-management
   process instead of a single script an individual runs by hand.
 
+## Monitoring & Alerting
+
+Every deploy creates a monitoring layer covering all five services — no
+manual setup, no app code changes.
+
+### What's watching what
+
+| Service | Signal | Where it shows up |
+|---|---|---|
+| Function App | HTTP 5xx count, execution count, response time | Dashboard tile + Application Insights (Failures/Performance views) |
+| Web app (Container App) | Requests, replica count, restart count, response time | Dashboard tile + Container Apps' own Log Analytics-backed console/system logs |
+| Storage account | Availability, transaction count, end-to-end latency | Dashboard tile |
+| Cosmos DB | Normalized RU consumption, total RUs, server-side latency, service availability | Dashboard tile |
+| Key Vault | Availability, API latency | Dashboard tile |
+
+**Why the Function App gets deeper telemetry than the web app:** wiring
+Application Insights into an Azure Function is a one-line app-setting
+change (`APPLICATIONINSIGHTS_CONNECTION_STRING`) — the Functions host
+recognizes it and starts emitting request/exception/dependency telemetry
+automatically. Getting the same depth out of the web app would mean adding
+an SDK and instrumentation calls to `fastapi_app`/`dotnet_app` — an actual
+code change, which this pass deliberately avoided to keep both apps as
+they are. The web app's health is instead covered by Container Apps'
+platform metrics (requests, restarts, replica count, response time) and
+its built-in log streaming to the same Log Analytics workspace, both of
+which needed zero code changes. Adding OpenTelemetry/App Insights
+instrumentation to the web app itself would be a natural next step if you
+want request-level tracing there too — see the future-state section above.
+
+### The dashboard
+
+One Azure Portal dashboard (`dash-<prefix>-<suffix>`), built by
+`scripts/generate_dashboard.py` and deployed via `az portal dashboard
+create`. It's a grid of metric-chart tiles, one or two metrics each, one
+per row above per service, all defaulting to a 24-hour view. Find it in
+the Portal under **Dashboard** (top-level nav) or from the resource
+group's **Overview**.
+
+### Alerts
+
+Seven metric alerts, all pointing at one action group:
+
+| Alert | Condition | Severity |
+|---|---|---|
+| Function App errors | Total `Http5xx` > 5 in 5 min | 2 |
+| Web app crash loop | Total `RestartCount` > 3 in 15 min | 2 |
+| Web app down | Average `Replicas` < 1 in 5 min | 1 |
+| Storage availability | Average `Availability` < 99% in 5 min | 1 |
+| Cosmos DB capacity | Max `NormalizedRUConsumption` > 80% in 5 min | 2 |
+| Cosmos DB availability | Average `ServiceAvailability` < 99.9% in 15 min | 1 |
+| Key Vault availability | Average `Availability` < 100% in 5 min | 1 |
+
+Set `ALERT_EMAIL_ADDRESS` in `config.env` to enable all seven — leave it
+empty (the default) and `deploy.sh` skips the action group and every alert
+rule entirely, while still creating the dashboard, Log Analytics workspace,
+and Application Insights. (The Container App is deliberately given
+`--min-replicas 1` so the "web app down" alert doesn't false-positive on
+Container Apps' normal scale-to-zero behavior — see `deploy_fastapi()` in
+`deploy.sh`.)
+
+These thresholds are reasonable demo defaults, not tuned for any specific
+production traffic pattern — treat them as a starting point and adjust
+via the Portal (or re-run the relevant `az monitor metrics alert create`
+command in `deploy.sh`) once you know what normal looks like for your
+workload.
+
+### A note on verification
+
+Every metric name and CLI command above was checked against Microsoft's
+current published metric reference and CLI documentation before being
+written into `deploy.sh` — not guessed from memory — because a wrong
+metric name fails an alert-creation command outright, and a malformed
+dashboard JSON is a well-known way for this specific kind of ARM resource
+to break. I also dry-ran the entire monitoring chain (Log Analytics
+through the dashboard and all seven alerts) against a mock Azure CLI that
+logs every command instead of executing it, and confirmed the exact
+commands, scopes, and conditions that would hit real Azure. I could not
+run it against an actual Azure subscription, so if `az portal dashboard
+create` reports a schema error on your first deploy, that's the one piece
+of this whole project with the least real-world mileage — the alert rules
+and Log Analytics/Application Insights wiring use much more standard,
+lower-risk CLI calls.
+
 ## Prerequisites
 
 - Azure CLI (`az`) installed and logged in (`az login`)
@@ -287,7 +374,9 @@ this repo; it's a map of what enterprise standards would add on top:
 
 Edit `config.env` — every value has a comment explaining it. At minimum you
 may want to change `PREFIX` and `LOCATION`. Set `APP_STACK` to `python` or
-`dotnet` to pick which web app implementation gets deployed.
+`dotnet` to pick which web app implementation gets deployed, and set
+`ALERT_EMAIL_ADDRESS` if you want the monitoring alerts to actually notify
+someone (see Monitoring & Alerting below).
 
 ## Deploy
 
@@ -391,8 +480,13 @@ az role assignment create \
 
 The Function App's Elastic Premium plan (EP1) is billed hourly even when
 idle — it's required for custom container support on Linux Function Apps.
-For a short demo, destroy the stack when you're done to avoid ongoing
-charges.
+Setting `--min-replicas 1` on the Container App (done for alert accuracy —
+see Monitoring section) means the web app also no longer scales to zero
+when idle. Log Analytics and Application Insights bill per GB ingested
+(the free tier covers the first 5 GB/month, easily enough for a demo), and
+the 7 alert rules plus one action group have negligible cost at this
+volume. For a short demo, destroy the stack when you're done to avoid
+ongoing charges.
 
 ## Project layout
 
@@ -420,5 +514,6 @@ scripts/upload_to_fileshare.sh      upload local files to the file share
 scripts/simulate_local_ingestion.py fallback: writes metadata to Cosmos DB without the Function
 scripts/generate_users_secret.py    hashes DEMO_USERS for the Key Vault 'app-users' secret (AUTH_MODE=jwt)
 scripts/setup_azure_ad.sh           registers the Entra ID app + roles (AUTH_MODE=azuread)
+scripts/generate_dashboard.py       builds the Azure Monitor dashboard JSON
 data/                               local scratch folder used by the scripts above
 ```

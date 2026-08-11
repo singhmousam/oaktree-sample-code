@@ -81,6 +81,10 @@ PLAN_NAME="plan-func-${PREFIX}-${SUFFIX}"
 FUNCTION_APP_NAME="func-${PREFIX}-${SUFFIX}"
 CAE_NAME="cae-${PREFIX}-${SUFFIX}"
 CONTAINERAPP_NAME="ca-${PREFIX}-${SUFFIX}"
+LOG_ANALYTICS_NAME="log-${PREFIX}-${SUFFIX}"
+APP_INSIGHTS_NAME="appi-${PREFIX}-${SUFFIX}"
+ACTION_GROUP_NAME="ag-${PREFIX}-${SUFFIX}"
+DASHBOARD_NAME="dash-${PREFIX}-${SUFFIX}"
 
 FUNC_IMAGE="function-app"
 FUNC_IMAGE_TAG="latest"
@@ -258,6 +262,50 @@ create_keyvault() {
 }
 
 ###############################################################################
+# 5c. Log Analytics workspace — created explicitly (rather than letting
+#     Container Apps auto-create one) so its name is known, its retention is
+#     controlled, and Application Insights can be workspace-based on it too.
+#     This is the backing store for both platform logs and any app logs.
+###############################################################################
+create_log_analytics() {
+  log "Creating Log Analytics workspace ${LOG_ANALYTICS_NAME}"
+  az monitor log-analytics workspace create \
+    -g "$RG_NAME" -n "$LOG_ANALYTICS_NAME" -l "$LOCATION" \
+    --retention-time "$LOG_ANALYTICS_RETENTION_DAYS" -o none
+
+  LOG_ANALYTICS_ID="$(az monitor log-analytics workspace show -g "$RG_NAME" -n "$LOG_ANALYTICS_NAME" --query id -o tsv)"
+  LOG_ANALYTICS_CUSTOMER_ID="$(az monitor log-analytics workspace show -g "$RG_NAME" -n "$LOG_ANALYTICS_NAME" --query customerId -o tsv)"
+  LOG_ANALYTICS_SHARED_KEY="$(az monitor log-analytics workspace get-shared-keys -g "$RG_NAME" -n "$LOG_ANALYTICS_NAME" --query primarySharedKey -o tsv)"
+
+  ok "Log Analytics workspace ready: ${LOG_ANALYTICS_NAME}"
+}
+
+###############################################################################
+# 5d. Application Insights (workspace-based, on the workspace above) — wired
+#     into the Function App via a single app setting
+#     (APPLICATIONINSIGHTS_CONNECTION_STRING). The Functions host recognizes
+#     this automatically: request/failure/duration/exception telemetry
+#     starts flowing with no code change. The web app doesn't get SDK-level
+#     instrumentation here (that would need an actual code change in
+#     fastapi_app/dotnet_app) — its health is covered by Container Apps'
+#     platform metrics and console/system logs instead. See README.
+###############################################################################
+create_app_insights() {
+  log "Creating Application Insights ${APP_INSIGHTS_NAME} (workspace-based)"
+  az extension add --name application-insights --upgrade -o none 2>/dev/null || true
+  az monitor app-insights component create \
+    --app "$APP_INSIGHTS_NAME" -g "$RG_NAME" -l "$LOCATION" \
+    --workspace "$LOG_ANALYTICS_ID" \
+    --kind web \
+    -o none
+
+  APP_INSIGHTS_CONNECTION_STRING="$(az monitor app-insights component show \
+    --app "$APP_INSIGHTS_NAME" -g "$RG_NAME" --query connectionString -o tsv)"
+
+  ok "Application Insights ready: ${APP_INSIGHTS_NAME}"
+}
+
+###############################################################################
 # 6. Role assignments (all service-to-service access is managed-identity
 #    based; the storage account key held in Key Vault is the only secret
 #    value anywhere in the stack, and only the FastAPI identity may read it)
@@ -353,6 +401,7 @@ deploy_function() {
     "COSMOS_TABLE_NAME=${COSMOS_TABLE_NAME}" \
     "TIMER_SCHEDULE=${TIMER_SCHEDULE}" \
     "FUNCTIONS_WORKER_RUNTIME=python" \
+    "APPLICATIONINSIGHTS_CONNECTION_STRING=${APP_INSIGHTS_CONNECTION_STRING}" \
     -o none
 
   ok "Function App deployed: ${FUNCTION_APP_NAME}"
@@ -370,7 +419,10 @@ deploy_fastapi() {
   az provider register --namespace Microsoft.OperationalInsights -o none
 
   log "Creating Container Apps environment ${CAE_NAME}"
-  az containerapp env create -g "$RG_NAME" -n "$CAE_NAME" -l "$LOCATION" -o none
+  az containerapp env create -g "$RG_NAME" -n "$CAE_NAME" -l "$LOCATION" \
+    --logs-workspace-id "$LOG_ANALYTICS_CUSTOMER_ID" \
+    --logs-workspace-key "$LOG_ANALYTICS_SHARED_KEY" \
+    -o none
 
   log "Creating Container App ${CONTAINERAPP_NAME} (${APP_STACK} stack)"
   az containerapp create \
@@ -379,6 +431,7 @@ deploy_fastapi() {
     --image "${ACR_LOGIN_SERVER}/${API_IMAGE}:${API_IMAGE_TAG}" \
     --target-port "$WEB_APP_PORT" \
     --ingress external \
+    --min-replicas 1 \
     --registry-server "$ACR_LOGIN_SERVER" \
     --registry-identity "$ID_API_ID" \
     --user-assigned "$ID_API_ID" \
@@ -453,7 +506,132 @@ configure_azuread_auth() {
 }
 
 ###############################################################################
-# 10. Summary
+# 10. Action group — the notification target for every alert rule below.
+#     Skipped entirely (with a clear message) if ALERT_EMAIL_ADDRESS is
+#     empty, since an alert with nowhere to notify isn't useful.
+###############################################################################
+create_action_group() {
+  if [[ -z "$ALERT_EMAIL_ADDRESS" ]]; then
+    log "ALERT_EMAIL_ADDRESS is empty in config.env — skipping action group and alert rules"
+    echo "  (The dashboard, Log Analytics workspace, and Application Insights are still created.)"
+    return 0
+  fi
+
+  log "Creating action group ${ACTION_GROUP_NAME}"
+  az monitor action-group create \
+    -g "$RG_NAME" -n "$ACTION_GROUP_NAME" \
+    --short-name "demoalerts" \
+    --action email demo-team "$ALERT_EMAIL_ADDRESS" \
+    -o none
+
+  ACTION_GROUP_ID="$(az monitor action-group show -g "$RG_NAME" -n "$ACTION_GROUP_NAME" --query id -o tsv)"
+  ok "Action group ready — alerts will notify ${ALERT_EMAIL_ADDRESS}"
+}
+
+###############################################################################
+# 11. Metric alerts — one per health signal that matters for each service.
+#     All point at the same action group. Thresholds are reasonable demo
+#     defaults, not tuned for any particular production workload — adjust
+#     them for your own traffic patterns before relying on this for real.
+###############################################################################
+create_alerts() {
+  if [[ -z "$ALERT_EMAIL_ADDRESS" ]]; then
+    return 0
+  fi
+
+  log "Creating metric alerts (7 total)"
+
+  az monitor metrics alert create \
+    -g "$RG_NAME" -n "alert-function-5xx" \
+    --scopes "$(az functionapp show -g "$RG_NAME" -n "$FUNCTION_APP_NAME" --query id -o tsv)" \
+    --condition "total Http5xx > 5" \
+    --window-size 5m --evaluation-frequency 5m --severity 2 \
+    --description "Function App is returning HTTP 5xx errors" \
+    --action "$ACTION_GROUP_ID" -o none
+
+  az monitor metrics alert create \
+    -g "$RG_NAME" -n "alert-webapp-restarts" \
+    --scopes "$(az containerapp show -g "$RG_NAME" -n "$CONTAINERAPP_NAME" --query id -o tsv)" \
+    --condition "total RestartCount > 3" \
+    --window-size 15m --evaluation-frequency 5m --severity 2 \
+    --description "Web app container is restarting repeatedly (possible crash loop)" \
+    --action "$ACTION_GROUP_ID" -o none
+
+  az monitor metrics alert create \
+    -g "$RG_NAME" -n "alert-webapp-down" \
+    --scopes "$(az containerapp show -g "$RG_NAME" -n "$CONTAINERAPP_NAME" --query id -o tsv)" \
+    --condition "avg Replicas < 1" \
+    --window-size 5m --evaluation-frequency 5m --severity 1 \
+    --description "Web app has no running replicas" \
+    --action "$ACTION_GROUP_ID" -o none
+
+  az monitor metrics alert create \
+    -g "$RG_NAME" -n "alert-storage-availability" \
+    --scopes "$STORAGE_ID" \
+    --condition "avg Availability < 99" \
+    --window-size 5m --evaluation-frequency 5m --severity 1 \
+    --description "Storage account availability has dropped" \
+    --action "$ACTION_GROUP_ID" -o none
+
+  az monitor metrics alert create \
+    -g "$RG_NAME" -n "alert-cosmos-ru-consumption" \
+    --scopes "$COSMOS_ID" \
+    --condition "max NormalizedRUConsumption > 80" \
+    --window-size 5m --evaluation-frequency 5m --severity 2 \
+    --description "Cosmos DB RU consumption is approaching capacity (risk of 429 throttling)" \
+    --action "$ACTION_GROUP_ID" -o none
+
+  az monitor metrics alert create \
+    -g "$RG_NAME" -n "alert-cosmos-availability" \
+    --scopes "$COSMOS_ID" \
+    --condition "avg ServiceAvailability < 99.9" \
+    --window-size 15m --evaluation-frequency 15m --severity 1 \
+    --description "Cosmos DB service availability has dropped" \
+    --action "$ACTION_GROUP_ID" -o none
+
+  az monitor metrics alert create \
+    -g "$RG_NAME" -n "alert-keyvault-availability" \
+    --scopes "$KV_ID" \
+    --condition "avg Availability < 100" \
+    --window-size 5m --evaluation-frequency 5m --severity 1 \
+    --description "Key Vault availability has dropped (requests failing)" \
+    --action "$ACTION_GROUP_ID" -o none
+
+  ok "Alert rules created"
+}
+
+###############################################################################
+# 12. Dashboard — one Azure Portal dashboard covering every service, built
+#     by scripts/generate_dashboard.py (see that file for the tile layout).
+###############################################################################
+create_dashboard() {
+  log "Building the Azure Monitor dashboard"
+  az extension add --name portal --upgrade -o none 2>/dev/null || true
+
+  local dashboard_file
+  dashboard_file="$(mktemp /tmp/dashboard.XXXXXX.json)"
+  trap 'rm -f "$dashboard_file"' RETURN
+
+  FUNCTION_APP_ID="$(az functionapp show -g "$RG_NAME" -n "$FUNCTION_APP_NAME" --query id -o tsv)" \
+  CONTAINERAPP_ID="$(az containerapp show -g "$RG_NAME" -n "$CONTAINERAPP_NAME" --query id -o tsv)" \
+  STORAGE_ACCOUNT_ID="$STORAGE_ID" \
+  COSMOS_ACCOUNT_ID="$COSMOS_ID" \
+  KEYVAULT_ID="$KV_ID" \
+  RG_NAME="$RG_NAME" \
+  FUNCTION_APP_NAME="$FUNCTION_APP_NAME" \
+  CONTAINERAPP_NAME="$CONTAINERAPP_NAME" \
+  python3 "${SCRIPT_DIR}/scripts/generate_dashboard.py" > "$dashboard_file"
+
+  az portal dashboard create \
+    -g "$RG_NAME" -n "$DASHBOARD_NAME" -l "$LOCATION" \
+    --input-path "$dashboard_file" \
+    -o none
+
+  ok "Dashboard ready: ${DASHBOARD_NAME}"
+}
+
+###############################################################################
+# 13. Summary
 ###############################################################################
 print_summary() {
   log "Deployment complete"
@@ -470,6 +648,15 @@ print_summary() {
   echo "  Function App        : ${FUNCTION_APP_NAME}  (polls the file share every ${TIMER_SCHEDULE})"
   echo "  Web app             : ${APP_URL}  (stack: ${APP_STACK})"
   echo "  Auth mode           : ${AUTH_MODE}"
+  echo "  Log Analytics       : ${LOG_ANALYTICS_NAME}"
+  echo "  Application Insights: ${APP_INSIGHTS_NAME}  (wired into the Function App)"
+  echo "  Dashboard           : ${DASHBOARD_NAME}  (Azure Portal > Dashboard > select it from the list,"
+  echo "                          or search 'Dashboard' and open it from your resource group)"
+  if [[ -n "$ALERT_EMAIL_ADDRESS" ]]; then
+    echo "  Alerts              : 7 rules -> ${ACTION_GROUP_NAME} -> ${ALERT_EMAIL_ADDRESS}"
+  else
+    echo "  Alerts              : none (ALERT_EMAIL_ADDRESS is empty in config.env)"
+  fi
   echo ""
 
   if [[ "$AUTH_MODE" == "jwt" ]]; then
@@ -520,9 +707,14 @@ create_identities
 create_storage
 create_cosmos
 create_keyvault
+create_log_analytics
+create_app_insights
 assign_roles
 build_images
 deploy_function
 deploy_fastapi
 configure_azuread_auth
+create_action_group
+create_alerts
+create_dashboard
 print_summary
