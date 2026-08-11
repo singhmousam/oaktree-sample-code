@@ -170,26 +170,3 @@ interest of a fair comparison:
   interpretation of an Azure API error, one layer removed from the API
   call itself — `deploy.sh`'s `az` commands fail with Azure's error
   message directly, nothing in between.
-
-## Presenting this as a demo
-
-A suggested flow, live:
-
-1. Show the Portal's resource creation wizard for one resource (say, Key
-   Vault) — count the number of fields, ask "how confident are you this
-   is identical to how the last one was configured?"
-2. Show the equivalent 10 lines in `deploy.sh`'s `create_keyvault()` —
-   same settings, in a file, in git history, with a comment explaining
-   the RBAC self-grant quirk.
-3. Run `./deploy.sh` (or show a recording — it takes ~15 minutes) and
-   narrate what's happening as each `create_*` function logs its step.
-4. Show the equivalent Terraform (`terraform/keyvault.tf`), then run
-   `terraform plan` and point at the "Plan: N to add, 0 to change, 0 to
-   destroy" line — ask "what does `deploy.sh` show you before it starts
-   creating things?" (Nothing — it just starts.)
-5. Make one small change (e.g. bump `log_analytics_retention_days`) in
-   `terraform.tfvars` and run `terraform plan` again — show that only
-   that one resource shows as "will be updated," nothing else.
-6. Close with the CI/CD pipeline (`azure-pipelines.yml`) actually running
-   `plan` on a pull request, so the "no review process" problem from
-   Stage 1 has a concrete, visible fix.
