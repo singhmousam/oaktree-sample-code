@@ -271,13 +271,48 @@ this repo; it's a map of what enterprise standards would add on top:
   Microsoft Sentinel for SIEM/alerting on anomalous sign-ins or access
   patterns, and Defender for Cloud for posture management across the whole
   landing zone.
-- **CI/CD** — the manual `az acr build` / `deploy.sh` steps here become an
-  automated pipeline: build, container image scanning, IaC (Bicep/Terraform
-  instead of an imperative bash script), staged rollout, and automated
-  secret rotation for the Key Vault-held values.
+- **CI/CD** — done: see the "Deploying with Terraform" section below and
+  `azure-pipelines.yml`. What's still aspirational beyond that: container
+  image scanning in the pipeline, staged/canary rollout instead of a
+  single `terraform apply`, and automated secret rotation for the Key
+  Vault-held values.
 - Beyond the diagram: multi-region deployment with Cosmos DB's own
-  multi-region replication for resilience, and a real change-management
-  process instead of a single script an individual runs by hand.
+  multi-region replication for resilience, and reusable Terraform modules
+  once there's more than one application sharing these patterns (this
+  repo's `terraform/` is intentionally a single flat configuration — see
+  `docs/terraform-basics.md`).
+
+## Deploying with Terraform
+
+Everything above (`deploy.sh`) has a Terraform equivalent in `terraform/`
+— same resources, same `auth_mode`/`app_stack` switches, managed
+declaratively instead of imperatively. Quick start:
+
+```bash
+cd terraform/bootstrap && terraform init && terraform apply   # one-time: state backend
+cd ../
+terraform init -backend-config=backend.hcl
+terraform apply -target=azurerm_resource_group.main -target=azurerm_container_registry.main
+az acr build -r "$(terraform output -raw acr_login_server | cut -d. -f1)" -t function-app:latest ../function_app
+az acr build -r "$(terraform output -raw acr_login_server | cut -d. -f1)" -t fastapi-app:latest ../fastapi_app
+terraform apply
+```
+
+Full setup (including why the first apply needs those two extra steps) is
+in **[`terraform/README.md`](terraform/README.md)**. A CI/CD pipeline for
+this — `azure-pipelines.yml`, ready to run if this repo is hosted in Azure
+Repos — handles that same sequence automatically; see
+`terraform/README.md`'s setup checklist for the service connection,
+variable group, and environment approval it needs.
+
+**New to Terraform, or want the "why three deployment methods" story for
+a demo audience?**
+- **[`docs/terraform-basics.md`](docs/terraform-basics.md)** — a practical
+  introduction using this repo's own files as the example.
+- **[`docs/journey-portal-to-terraform.md`](docs/journey-portal-to-terraform.md)**
+  — presentation-ready material: Portal, to `deploy.sh`, to Terraform,
+  what each stage fixes and where each one still falls short.
+
 
 ## Monitoring & Alerting
 
@@ -516,4 +551,11 @@ scripts/generate_users_secret.py    hashes DEMO_USERS for the Key Vault 'app-use
 scripts/setup_azure_ad.sh           registers the Entra ID app + roles (AUTH_MODE=azuread)
 scripts/generate_dashboard.py       builds the Azure Monitor dashboard JSON
 data/                               local scratch folder used by the scripts above
+azure-pipelines.yml                  CI/CD pipeline: build images, terraform plan/apply
+terraform/                           full Terraform equivalent of deploy.sh — see terraform/README.md
+terraform/bootstrap/                 one-time setup: creates the Terraform state backend
+terraform/scripts/hash_users.py      external data source: hashes demo_users (mirrors scripts/generate_users_secret.py)
+terraform/templates/dashboard.tpl.json  dashboard JSON template (mirrors scripts/generate_dashboard.py)
+docs/terraform-basics.md             Terraform fundamentals, taught through this repo's own files
+docs/journey-portal-to-terraform.md  presentation material: Portal -> deploy.sh -> Terraform
 ```

@@ -1,0 +1,206 @@
+{
+  "lenses": [
+    {
+      "order": 0,
+      "parts": [
+        {
+          "position": { "x": 0, "y": 0, "colSpan": 12, "rowSpan": 2 },
+          "metadata": {
+            "inputs": [],
+            "type": "Extension/HubsExtension/PartType/MarkdownPart",
+            "settings": {
+              "content": {
+                "settings": {
+                  "content": "Resource group: **${rg_name}**\n\nFunction App: **${function_app_name}** &middot; Web app: **${containerapp_name}**\n\nAll charts default to a 24-hour window.",
+                  "title": "Application stack health",
+                  "subtitle": "Function App, web app, storage, Cosmos DB, Key Vault"
+                }
+              }
+            }
+          }
+        },
+        {
+          "position": { "x": 0, "y": 2, "colSpan": 4, "rowSpan": 4 },
+          "metadata": {
+            "inputs": [
+              {
+                "name": "queryInputs",
+                "value": {
+                  "timespan": { "duration": "PT24H" },
+                  "id": "${function_app_id}",
+                  "chartType": 0,
+                  "metrics": [
+                    { "name": "Http5xx", "resourceId": "${function_app_id}" },
+                    { "name": "FunctionExecutionCount", "resourceId": "${function_app_id}" }
+                  ]
+                }
+              }
+            ],
+            "type": "Extension/Microsoft_Azure_Monitoring/PartType/MetricsChartPart"
+          }
+        },
+        {
+          "position": { "x": 4, "y": 2, "colSpan": 4, "rowSpan": 4 },
+          "metadata": {
+            "inputs": [
+              {
+                "name": "queryInputs",
+                "value": {
+                  "timespan": { "duration": "PT24H" },
+                  "id": "${function_app_id}",
+                  "chartType": 0,
+                  "metrics": [
+                    { "name": "AverageResponseTime", "resourceId": "${function_app_id}" }
+                  ]
+                }
+              }
+            ],
+            "type": "Extension/Microsoft_Azure_Monitoring/PartType/MetricsChartPart"
+          }
+        },
+        {
+          "position": { "x": 8, "y": 2, "colSpan": 4, "rowSpan": 4 },
+          "metadata": {
+            "inputs": [
+              {
+                "name": "queryInputs",
+                "value": {
+                  "timespan": { "duration": "PT24H" },
+                  "id": "${containerapp_id}",
+                  "chartType": 0,
+                  "metrics": [
+                    { "name": "Requests", "resourceId": "${containerapp_id}" },
+                    { "name": "RestartCount", "resourceId": "${containerapp_id}" }
+                  ]
+                }
+              }
+            ],
+            "type": "Extension/Microsoft_Azure_Monitoring/PartType/MetricsChartPart"
+          }
+        },
+        {
+          "position": { "x": 0, "y": 6, "colSpan": 4, "rowSpan": 4 },
+          "metadata": {
+            "inputs": [
+              {
+                "name": "queryInputs",
+                "value": {
+                  "timespan": { "duration": "PT24H" },
+                  "id": "${containerapp_id}",
+                  "chartType": 0,
+                  "metrics": [
+                    { "name": "Replicas", "resourceId": "${containerapp_id}" },
+                    { "name": "ResponseTime", "resourceId": "${containerapp_id}" }
+                  ]
+                }
+              }
+            ],
+            "type": "Extension/Microsoft_Azure_Monitoring/PartType/MetricsChartPart"
+          }
+        },
+        {
+          "position": { "x": 4, "y": 6, "colSpan": 4, "rowSpan": 4 },
+          "metadata": {
+            "inputs": [
+              {
+                "name": "queryInputs",
+                "value": {
+                  "timespan": { "duration": "PT24H" },
+                  "id": "${storage_account_id}",
+                  "chartType": 0,
+                  "metrics": [
+                    { "name": "Availability", "resourceId": "${storage_account_id}" },
+                    { "name": "Transactions", "resourceId": "${storage_account_id}" }
+                  ]
+                }
+              }
+            ],
+            "type": "Extension/Microsoft_Azure_Monitoring/PartType/MetricsChartPart"
+          }
+        },
+        {
+          "position": { "x": 8, "y": 6, "colSpan": 4, "rowSpan": 4 },
+          "metadata": {
+            "inputs": [
+              {
+                "name": "queryInputs",
+                "value": {
+                  "timespan": { "duration": "PT24H" },
+                  "id": "${storage_account_id}",
+                  "chartType": 0,
+                  "metrics": [
+                    { "name": "SuccessE2ELatency", "resourceId": "${storage_account_id}" }
+                  ]
+                }
+              }
+            ],
+            "type": "Extension/Microsoft_Azure_Monitoring/PartType/MetricsChartPart"
+          }
+        },
+        {
+          "position": { "x": 0, "y": 10, "colSpan": 4, "rowSpan": 4 },
+          "metadata": {
+            "inputs": [
+              {
+                "name": "queryInputs",
+                "value": {
+                  "timespan": { "duration": "PT24H" },
+                  "id": "${cosmos_account_id}",
+                  "chartType": 0,
+                  "metrics": [
+                    { "name": "NormalizedRUConsumption", "resourceId": "${cosmos_account_id}" },
+                    { "name": "TotalRequestUnits", "resourceId": "${cosmos_account_id}" }
+                  ]
+                }
+              }
+            ],
+            "type": "Extension/Microsoft_Azure_Monitoring/PartType/MetricsChartPart"
+          }
+        },
+        {
+          "position": { "x": 4, "y": 10, "colSpan": 4, "rowSpan": 4 },
+          "metadata": {
+            "inputs": [
+              {
+                "name": "queryInputs",
+                "value": {
+                  "timespan": { "duration": "PT24H" },
+                  "id": "${cosmos_account_id}",
+                  "chartType": 0,
+                  "metrics": [
+                    { "name": "ServerSideLatency", "resourceId": "${cosmos_account_id}" },
+                    { "name": "ServiceAvailability", "resourceId": "${cosmos_account_id}" }
+                  ]
+                }
+              }
+            ],
+            "type": "Extension/Microsoft_Azure_Monitoring/PartType/MetricsChartPart"
+          }
+        },
+        {
+          "position": { "x": 8, "y": 10, "colSpan": 4, "rowSpan": 4 },
+          "metadata": {
+            "inputs": [
+              {
+                "name": "queryInputs",
+                "value": {
+                  "timespan": { "duration": "PT24H" },
+                  "id": "${keyvault_id}",
+                  "chartType": 0,
+                  "metrics": [
+                    { "name": "Availability", "resourceId": "${keyvault_id}" },
+                    { "name": "ServiceApiLatency", "resourceId": "${keyvault_id}" }
+                  ]
+                }
+              }
+            ],
+            "type": "Extension/Microsoft_Azure_Monitoring/PartType/MetricsChartPart"
+          }
+        }
+      ]
+    }
+  ],
+  "metadata": {
+    "model": {}
+  }
+}

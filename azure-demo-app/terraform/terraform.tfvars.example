@@ -1,0 +1,30 @@
+# Copy this file to terraform.tfvars (already gitignored) and adjust.
+# Every value has a matching, more detailed comment in variables.tf.
+
+prefix   = "filedemo"
+location = "eastus"
+
+app_stack = "python" # or "dotnet"
+auth_mode = "jwt"     # or "azuread"
+
+# Only used when auth_mode = "jwt". Change these before any real demo —
+# only the PBKDF2 hash of each password is ever sent to Azure.
+demo_users = {
+  reader1 = { password = "ReaderPass!123", role = "reader" }
+  writer1 = { password = "WriterPass!123", role = "writer" }
+  admin1  = { password = "AdminPass!123", role = "admin" }
+}
+
+# Only used when auth_mode = "azuread". Users must already exist in your tenant.
+# aad_user_role_assignments = {
+#   "reader.user@yourtenant.onmicrosoft.com" = "reader"
+#   "writer.user@yourtenant.onmicrosoft.com" = "writer"
+#   "admin.user@yourtenant.onmicrosoft.com"  = "admin"
+# }
+
+# Set this to get alert notifications (leave empty to skip alerting).
+alert_email_address = ""
+
+# Overridden by CI/CD to the pipeline's build ID — see azure-pipelines.yml.
+function_image_tag = "latest"
+web_app_image_tag  = "latest"

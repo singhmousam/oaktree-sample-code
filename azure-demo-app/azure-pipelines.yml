@@ -1,0 +1,266 @@
+###############################################################################
+# azure-pipelines.yml — CI/CD for the Terraform-managed deployment.
+#
+# Runs directly if this repo is hosted in Azure Repos and imported as an
+# Azure Pipeline (Pipelines > New pipeline > Azure Repos Git > this repo >
+# "Existing Azure Pipelines YAML file" > /azure-pipelines.yml). See
+# terraform/README.md for the full one-time setup checklist (service
+# connection, variable group, environment approval, backend bootstrap) —
+# this file assumes all of that already exists.
+#
+# Stages:
+#   1. Validate      — terraform fmt -check + terraform validate (no Azure
+#                       credentials needed; runs on every PR and push)
+#   2. EnsureFoundation — idempotently makes sure the resource group + ACR
+#                       exist, *before* trying to build images into that
+#                       ACR. A no-op after the first run. Solves the
+#                       chicken-and-egg problem documented in
+#                       terraform/README.md: Terraform's Container App /
+#                       Function App reference images that must already be
+#                       in an ACR that Terraform itself creates.
+#   3. BuildImages    — builds & pushes both container images, tagged with
+#                       this run's Build ID, via `az acr build` (no local
+#                       Docker needed on the agent).
+#   4. Plan           — terraform plan against the new image tags, published
+#                       as a pipeline artifact. Runs on PRs too, so reviewers
+#                       see the plan before merge.
+#   5. Apply          — terraform apply of that exact plan. Gated behind an
+#                       Azure DevOps Environment with a manual approval
+#                       check, and only runs on the default branch — nothing
+#                       in this pipeline auto-applies to Azure from a PR.
+###############################################################################
+
+trigger:
+  branches:
+    include:
+      - main
+  paths:
+    include:
+      - terraform/**
+      - fastapi_app/**
+      - dotnet_app/**
+      - function_app/**
+      - azure-pipelines.yml
+
+pr:
+  branches:
+    include:
+      - main
+  paths:
+    include:
+      - terraform/**
+      - fastapi_app/**
+      - dotnet_app/**
+      - function_app/**
+      - azure-pipelines.yml
+
+variables:
+  - group: terraform-azure-demo-app # see terraform/README.md for what goes in here
+  - name: TF_IN_AUTOMATION
+    value: "true"
+  - name: TF_INPUT
+    value: "false"
+  - name: terraformWorkingDirectory
+    value: "$(System.DefaultWorkingDirectory)/terraform"
+
+stages:
+  # ---------------------------------------------------------------------
+  - stage: Validate
+    displayName: "Validate Terraform"
+    jobs:
+      - job: fmt_and_validate
+        pool:
+          vmImage: "ubuntu-latest"
+        steps:
+          - task: TerraformInstaller@1
+            displayName: "Install Terraform"
+            inputs:
+              terraformVersion: "1.7.5"
+
+          - script: terraform fmt -check -recursive
+            displayName: "terraform fmt -check"
+            workingDirectory: $(terraformWorkingDirectory)
+
+          - task: TerraformTaskV4@4
+            displayName: "terraform init (no backend — syntax/provider check only)"
+            inputs:
+              provider: "azurerm"
+              command: "init"
+              workingDirectory: $(terraformWorkingDirectory)
+              backendServiceArm: "$(azureServiceConnection)"
+              commandOptions: "-backend=false"
+
+          - task: TerraformTaskV4@4
+            displayName: "terraform validate"
+            inputs:
+              provider: "azurerm"
+              command: "validate"
+              workingDirectory: $(terraformWorkingDirectory)
+
+  # ---------------------------------------------------------------------
+  - stage: EnsureFoundation
+    displayName: "Ensure resource group + ACR exist"
+    dependsOn: Validate
+    jobs:
+      - job: bootstrap_targets
+        pool:
+          vmImage: "ubuntu-latest"
+        steps:
+          - task: TerraformInstaller@1
+            inputs:
+              terraformVersion: "1.7.5"
+
+          - task: TerraformTaskV4@4
+            displayName: "terraform init"
+            inputs:
+              provider: "azurerm"
+              command: "init"
+              workingDirectory: $(terraformWorkingDirectory)
+              backendServiceArm: "$(azureServiceConnection)"
+              backendAzureRmResourceGroupName: "$(tfStateResourceGroup)"
+              backendAzureRmStorageAccountName: "$(tfStateStorageAccount)"
+              backendAzureRmContainerName: "$(tfStateContainer)"
+              backendAzureRmKey: "$(tfStateKey)"
+
+          # -target here is deliberate and safe to run every time: it's a
+          # no-op once these two resources already exist, and it's what
+          # makes step BuildImages below possible on a completely fresh
+          # environment (nothing to push images to otherwise).
+          - task: TerraformTaskV4@4
+            displayName: "terraform apply -target (resource group + ACR only)"
+            inputs:
+              provider: "azurerm"
+              command: "apply"
+              workingDirectory: $(terraformWorkingDirectory)
+              environmentServiceNameAzureRM: "$(azureServiceConnection)"
+              commandOptions: >
+                -target=azurerm_resource_group.main
+                -target=azurerm_container_registry.main
+                -auto-approve
+                -var="prefix=$(prefix)"
+                -var="location=$(location)"
+
+  # ---------------------------------------------------------------------
+  - stage: BuildImages
+    displayName: "Build & push container images"
+    dependsOn: EnsureFoundation
+    jobs:
+      - job: acr_build
+        pool:
+          vmImage: "ubuntu-latest"
+        steps:
+          - task: AzureCLI@2
+            displayName: "az acr build (function app)"
+            inputs:
+              azureSubscription: "$(azureServiceConnection)"
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                set -euo pipefail
+                ACR_NAME=$(terraform -chdir=$(terraformWorkingDirectory) output -raw acr_login_server | cut -d. -f1)
+                az acr build -r "$ACR_NAME" -t "function-app:$(Build.BuildId)" -t "function-app:latest" function_app
+
+          - task: AzureCLI@2
+            displayName: "az acr build (web app)"
+            inputs:
+              azureSubscription: "$(azureServiceConnection)"
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                set -euo pipefail
+                ACR_NAME=$(terraform -chdir=$(terraformWorkingDirectory) output -raw acr_login_server | cut -d. -f1)
+                WEB_APP_DIR=$([ "$(appStack)" = "dotnet" ] && echo "dotnet_app" || echo "fastapi_app")
+                WEB_APP_IMAGE=$([ "$(appStack)" = "dotnet" ] && echo "dotnet-app" || echo "fastapi-app")
+                az acr build -r "$ACR_NAME" -t "${WEB_APP_IMAGE}:$(Build.BuildId)" -t "${WEB_APP_IMAGE}:latest" "$WEB_APP_DIR"
+
+  # ---------------------------------------------------------------------
+  - stage: Plan
+    displayName: "Terraform plan"
+    dependsOn: BuildImages
+    jobs:
+      - job: terraform_plan
+        pool:
+          vmImage: "ubuntu-latest"
+        steps:
+          - task: TerraformInstaller@1
+            inputs:
+              terraformVersion: "1.7.5"
+
+          - task: TerraformTaskV4@4
+            displayName: "terraform init"
+            inputs:
+              provider: "azurerm"
+              command: "init"
+              workingDirectory: $(terraformWorkingDirectory)
+              backendServiceArm: "$(azureServiceConnection)"
+              backendAzureRmResourceGroupName: "$(tfStateResourceGroup)"
+              backendAzureRmStorageAccountName: "$(tfStateStorageAccount)"
+              backendAzureRmContainerName: "$(tfStateContainer)"
+              backendAzureRmKey: "$(tfStateKey)"
+
+          - task: TerraformTaskV4@4
+            displayName: "terraform plan"
+            inputs:
+              provider: "azurerm"
+              command: "plan"
+              workingDirectory: $(terraformWorkingDirectory)
+              environmentServiceNameAzureRM: "$(azureServiceConnection)"
+              commandOptions: >
+                -out=$(Pipeline.Workspace)/tfplan
+                -var="prefix=$(prefix)"
+                -var="location=$(location)"
+                -var="app_stack=$(appStack)"
+                -var="auth_mode=$(authMode)"
+                -var="alert_email_address=$(alertEmailAddress)"
+                -var="function_image_tag=$(Build.BuildId)"
+                -var="web_app_image_tag=$(Build.BuildId)"
+
+          - publish: $(Pipeline.Workspace)/tfplan
+            artifact: tfplan
+
+  # ---------------------------------------------------------------------
+  - stage: Apply
+    displayName: "Terraform apply"
+    dependsOn: Plan
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    jobs:
+      - deployment: terraform_apply
+        pool:
+          vmImage: "ubuntu-latest"
+        # This Environment is where the manual-approval check lives — see
+        # terraform/README.md for how to add one. Without an approval
+        # configured, this just runs straight through.
+        environment: "azure-demo-app-production"
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+
+                - task: TerraformInstaller@1
+                  inputs:
+                    terraformVersion: "1.7.5"
+
+                - download: current
+                  artifact: tfplan
+
+                - task: TerraformTaskV4@4
+                  displayName: "terraform init"
+                  inputs:
+                    provider: "azurerm"
+                    command: "init"
+                    workingDirectory: $(terraformWorkingDirectory)
+                    backendServiceArm: "$(azureServiceConnection)"
+                    backendAzureRmResourceGroupName: "$(tfStateResourceGroup)"
+                    backendAzureRmStorageAccountName: "$(tfStateStorageAccount)"
+                    backendAzureRmContainerName: "$(tfStateContainer)"
+                    backendAzureRmKey: "$(tfStateKey)"
+
+                - task: TerraformTaskV4@4
+                  displayName: "terraform apply"
+                  inputs:
+                    provider: "azurerm"
+                    command: "apply"
+                    workingDirectory: $(terraformWorkingDirectory)
+                    environmentServiceNameAzureRM: "$(azureServiceConnection)"
+                    commandOptions: "$(Pipeline.Workspace)/tfplan/tfplan"

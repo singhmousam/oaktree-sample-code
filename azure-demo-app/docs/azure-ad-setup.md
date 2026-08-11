@@ -5,6 +5,16 @@ built-in JWT login (`AUTH_MODE=jwt`, the default) to Microsoft Entra ID
 (Azure AD), using Azure Container Apps' built-in authentication ("Easy
 Auth"). Read this before setting `AUTH_MODE=azuread` in `config.env`.
 
+**Using Terraform instead of `deploy.sh`?** Everything below is specific
+to the `deploy.sh` path. The Terraform config (`terraform/`) handles app
+registration, roles, and user assignment itself, declaratively, in
+`terraform/azuread.tf` — just set `auth_mode = "azuread"` in your
+`terraform.tfvars` and `terraform apply`; you don't need
+`scripts/setup_azure_ad.sh` at all in that path. The permission
+requirements described below (an Entra ID directory role, separate from
+subscription Contributor) still apply just the same to whoever's identity
+runs `terraform apply`.
+
 ## Why this is a separate document/script from `deploy.sh`
 
 Registering an application in Entra ID requires **directory-level**
