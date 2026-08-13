@@ -37,7 +37,7 @@ Every real API-facing product you've used does this — the backend is never the
 That's the gap APIM closes here — it turns "an app with a public URL and some internal checks" into "a governed API with an actual front door," which is the baseline expectation for anything beyond a demo.
 
 
-## Implementation Chnages
+## Implementation Changes
 This covers `ENABLE_APIM=true` in `config.env`: a quick read-out on why
 you'd put APIM in front of this app at all, exactly what `deploy.sh` sets
 up, and a full Azure Portal walkthrough of the same steps — useful if you
