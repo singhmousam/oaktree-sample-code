@@ -3,15 +3,13 @@
 Generates the JSON body for `az portal dashboard create --input-path`.
 
 Builds a grid of metric-chart tiles (one Microsoft_Azure_Monitoring
-MetricsChartPart per service area) plus a markdown header, covering every
-service in the stack: the Function App, the web app (Container App), the
-storage account, Cosmos DB, and Key Vault.
+MetricsChartPart per service area) plus a markdown header, covering the
+web app (Container App), the storage account, Cosmos DB, and Key Vault.
 
 Reads resource IDs from environment variables (all required):
-    FUNCTION_APP_ID, CONTAINERAPP_ID, STORAGE_ACCOUNT_ID, COSMOS_ACCOUNT_ID,
-    KEYVAULT_ID
+    CONTAINERAPP_ID, STORAGE_ACCOUNT_ID, COSMOS_ACCOUNT_ID, KEYVAULT_ID
 And optional display names for the markdown header:
-    RG_NAME, FUNCTION_APP_NAME, CONTAINERAPP_NAME
+    RG_NAME, CONTAINERAPP_NAME
 
 Prints the JSON to stdout — deploy.sh redirects it to a temp file and
 passes that file to `az portal dashboard create`.
@@ -74,42 +72,43 @@ def markdown_part(x, y, col_span, row_span, content: str, title: str = "", subti
 
 
 def main():
-    function_app_id = env("FUNCTION_APP_ID")
-    containerapp_id = env("CONTAINERAPP_ID")
-    storage_id = env("STORAGE_ACCOUNT_ID")
-    cosmos_id = env("COSMOS_ACCOUNT_ID")
-    keyvault_id = env("KEYVAULT_ID")
+    # containerapp_id = env("CONTAINERAPP_ID")
+    # storage_id = env("STORAGE_ACCOUNT_ID")
+    # cosmos_id = env("COSMOS_ACCOUNT_ID")
+    # keyvault_id = env("KEYVAULT_ID")
 
-    rg_name = os.environ.get("RG_NAME", "")
-    function_app_name = os.environ.get("FUNCTION_APP_NAME", "the Function App")
-    containerapp_name = os.environ.get("CONTAINERAPP_NAME", "the web app")
+    containerapp_id = 'ca-oakint-dev'
+    storage_id = 'stoakintdev'
+    cosmos_id = 'cosmos-oakint-dev'
+    keyvault_id = 'kv-oakint-dev'
+
+    rg_name = os.environ.get("RG_NAME", "rg-oakint-dev")
+    containerapp_name = os.environ.get("CONTAINERAPP_NAME", "ca-oakint-dev")
 
     header = markdown_part(
         0, 0, 12, 2,
         content=(
             f"Resource group: **{rg_name}**\n\n"
-            f"Function App: **{function_app_name}** &middot; Web app: **{containerapp_name}**\n\n"
+            f"Web app: **{containerapp_name}**\n\n"
             "All charts default to a 24-hour window. See the README's Monitoring section for "
             "what each alert rule watches, and the Log Analytics workspace for log queries "
             "beyond what platform metrics show here."
         ),
         title="Application stack health",
-        subtitle="Function App, web app, storage, Cosmos DB, Key Vault",
+        subtitle="Web app, storage, Cosmos DB, Key Vault",
     )
 
     # 3-column grid, 3 rows, each tile 4 wide x 4 tall, starting below the header.
     tiles = [
-        metrics_chart_part(0, 2, function_app_id, ["Http5xx", "FunctionExecutionCount"]),
-        metrics_chart_part(4, 2, function_app_id, ["AverageResponseTime"]),
-        metrics_chart_part(8, 2, containerapp_id, ["Requests", "RestartCount"]),
+        metrics_chart_part(0, 2, containerapp_id, ["Requests", "RestartCount"]),
+        metrics_chart_part(4, 2, containerapp_id, ["Replicas", "ResponseTime"]),
+        metrics_chart_part(8, 2, storage_id, ["Availability", "Transactions"]),
 
-        metrics_chart_part(0, 6, containerapp_id, ["Replicas", "ResponseTime"]),
-        metrics_chart_part(4, 6, storage_id, ["Availability", "Transactions"]),
-        metrics_chart_part(8, 6, storage_id, ["SuccessE2ELatency"]),
+        metrics_chart_part(0, 6, storage_id, ["SuccessE2ELatency"]),
+        metrics_chart_part(4, 6, cosmos_id, ["NormalizedRUConsumption", "TotalRequestUnits"]),
+        metrics_chart_part(8, 6, cosmos_id, ["ServerSideLatency", "ServiceAvailability"]),
 
-        metrics_chart_part(0, 10, cosmos_id, ["NormalizedRUConsumption", "TotalRequestUnits"]),
-        metrics_chart_part(4, 10, cosmos_id, ["ServerSideLatency", "ServiceAvailability"]),
-        metrics_chart_part(8, 10, keyvault_id, ["Availability", "ServiceApiLatency"]),
+        metrics_chart_part(0, 10, keyvault_id, ["Availability", "ServiceApiLatency"]),
     ]
 
     dashboard = {
@@ -118,6 +117,8 @@ def main():
     }
 
     print(json.dumps(dashboard, indent=2))
+    with open("dashboard.json", "w") as f:
+        json.dump(dashboard, f, indent=2)
 
 
 if __name__ == "__main__":

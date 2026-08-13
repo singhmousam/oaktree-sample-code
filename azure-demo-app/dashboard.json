@@ -1,0 +1,260 @@
+{
+  "lenses": [
+    {
+      "order": 0,
+      "parts": [
+        {
+          "position": {
+            "x": 0,
+            "y": 0,
+            "colSpan": 12,
+            "rowSpan": 2
+          },
+          "metadata": {
+            "inputs": [],
+            "type": "Extension/HubsExtension/PartType/MarkdownPart",
+            "settings": {
+              "content": {
+                "settings": {
+                  "content": "Resource group: **rg-oakint-dev**\n\nWeb app: **ca-oakint-dev**\n\nAll charts default to a 24-hour window. See the README's Monitoring section for what each alert rule watches, and the Log Analytics workspace for log queries beyond what platform metrics show here.",
+                  "title": "Application stack health",
+                  "subtitle": "Web app, storage, Cosmos DB, Key Vault"
+                }
+              }
+            }
+          }
+        },
+        {
+          "position": {
+            "x": 0,
+            "y": 2,
+            "colSpan": 4,
+            "rowSpan": 4
+          },
+          "metadata": {
+            "inputs": [
+              {
+                "name": "queryInputs",
+                "value": {
+                  "timespan": {
+                    "duration": "PT24H"
+                  },
+                  "id": "ca-oakint-dev",
+                  "chartType": 0,
+                  "metrics": [
+                    {
+                      "name": "Requests",
+                      "resourceId": "ca-oakint-dev"
+                    },
+                    {
+                      "name": "RestartCount",
+                      "resourceId": "ca-oakint-dev"
+                    }
+                  ]
+                }
+              }
+            ],
+            "type": "Extension/Microsoft_Azure_Monitoring/PartType/MetricsChartPart"
+          }
+        },
+        {
+          "position": {
+            "x": 4,
+            "y": 2,
+            "colSpan": 4,
+            "rowSpan": 4
+          },
+          "metadata": {
+            "inputs": [
+              {
+                "name": "queryInputs",
+                "value": {
+                  "timespan": {
+                    "duration": "PT24H"
+                  },
+                  "id": "ca-oakint-dev",
+                  "chartType": 0,
+                  "metrics": [
+                    {
+                      "name": "Replicas",
+                      "resourceId": "ca-oakint-dev"
+                    },
+                    {
+                      "name": "ResponseTime",
+                      "resourceId": "ca-oakint-dev"
+                    }
+                  ]
+                }
+              }
+            ],
+            "type": "Extension/Microsoft_Azure_Monitoring/PartType/MetricsChartPart"
+          }
+        },
+        {
+          "position": {
+            "x": 8,
+            "y": 2,
+            "colSpan": 4,
+            "rowSpan": 4
+          },
+          "metadata": {
+            "inputs": [
+              {
+                "name": "queryInputs",
+                "value": {
+                  "timespan": {
+                    "duration": "PT24H"
+                  },
+                  "id": "stoakintdev",
+                  "chartType": 0,
+                  "metrics": [
+                    {
+                      "name": "Availability",
+                      "resourceId": "stoakintdev"
+                    },
+                    {
+                      "name": "Transactions",
+                      "resourceId": "stoakintdev"
+                    }
+                  ]
+                }
+              }
+            ],
+            "type": "Extension/Microsoft_Azure_Monitoring/PartType/MetricsChartPart"
+          }
+        },
+        {
+          "position": {
+            "x": 0,
+            "y": 6,
+            "colSpan": 4,
+            "rowSpan": 4
+          },
+          "metadata": {
+            "inputs": [
+              {
+                "name": "queryInputs",
+                "value": {
+                  "timespan": {
+                    "duration": "PT24H"
+                  },
+                  "id": "stoakintdev",
+                  "chartType": 0,
+                  "metrics": [
+                    {
+                      "name": "SuccessE2ELatency",
+                      "resourceId": "stoakintdev"
+                    }
+                  ]
+                }
+              }
+            ],
+            "type": "Extension/Microsoft_Azure_Monitoring/PartType/MetricsChartPart"
+          }
+        },
+        {
+          "position": {
+            "x": 4,
+            "y": 6,
+            "colSpan": 4,
+            "rowSpan": 4
+          },
+          "metadata": {
+            "inputs": [
+              {
+                "name": "queryInputs",
+                "value": {
+                  "timespan": {
+                    "duration": "PT24H"
+                  },
+                  "id": "cosmos-oakint-dev",
+                  "chartType": 0,
+                  "metrics": [
+                    {
+                      "name": "NormalizedRUConsumption",
+                      "resourceId": "cosmos-oakint-dev"
+                    },
+                    {
+                      "name": "TotalRequestUnits",
+                      "resourceId": "cosmos-oakint-dev"
+                    }
+                  ]
+                }
+              }
+            ],
+            "type": "Extension/Microsoft_Azure_Monitoring/PartType/MetricsChartPart"
+          }
+        },
+        {
+          "position": {
+            "x": 8,
+            "y": 6,
+            "colSpan": 4,
+            "rowSpan": 4
+          },
+          "metadata": {
+            "inputs": [
+              {
+                "name": "queryInputs",
+                "value": {
+                  "timespan": {
+                    "duration": "PT24H"
+                  },
+                  "id": "cosmos-oakint-dev",
+                  "chartType": 0,
+                  "metrics": [
+                    {
+                      "name": "ServerSideLatency",
+                      "resourceId": "cosmos-oakint-dev"
+                    },
+                    {
+                      "name": "ServiceAvailability",
+                      "resourceId": "cosmos-oakint-dev"
+                    }
+                  ]
+                }
+              }
+            ],
+            "type": "Extension/Microsoft_Azure_Monitoring/PartType/MetricsChartPart"
+          }
+        },
+        {
+          "position": {
+            "x": 0,
+            "y": 10,
+            "colSpan": 4,
+            "rowSpan": 4
+          },
+          "metadata": {
+            "inputs": [
+              {
+                "name": "queryInputs",
+                "value": {
+                  "timespan": {
+                    "duration": "PT24H"
+                  },
+                  "id": "kv-oakint-dev",
+                  "chartType": 0,
+                  "metrics": [
+                    {
+                      "name": "Availability",
+                      "resourceId": "kv-oakint-dev"
+                    },
+                    {
+                      "name": "ServiceApiLatency",
+                      "resourceId": "kv-oakint-dev"
+                    }
+                  ]
+                }
+              }
+            ],
+            "type": "Extension/Microsoft_Azure_Monitoring/PartType/MetricsChartPart"
+          }
+        }
+      ]
+    }
+  ],
+  "metadata": {
+    "model": {}
+  }
+}

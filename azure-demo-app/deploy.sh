@@ -609,16 +609,16 @@ create_dashboard() {
   az extension add --name portal --upgrade -o none 2>/dev/null || true
 
   local dashboard_file
-  dashboard_file="$(mktemp /tmp/dashboard.XXXXXX.json)"
+  dashboard_file="$(mktemp /tmp/dashboard.XXXXX.json)"
   trap 'rm -f "$dashboard_file"' RETURN
 
-  FUNCTION_APP_ID="$(az functionapp show -g "$RG_NAME" -n "$FUNCTION_APP_NAME" --query id -o tsv)" \
+  # FUNCTION_APP_ID="$(az functionapp show -g "$RG_NAME" -n "$FUNCTION_APP_NAME" --query id -o tsv)" \
   CONTAINERAPP_ID="$(az containerapp show -g "$RG_NAME" -n "$CONTAINERAPP_NAME" --query id -o tsv)" \
   STORAGE_ACCOUNT_ID="$STORAGE_ID" \
   COSMOS_ACCOUNT_ID="$COSMOS_ID" \
   KEYVAULT_ID="$KV_ID" \
   RG_NAME="$RG_NAME" \
-  FUNCTION_APP_NAME="$FUNCTION_APP_NAME" \
+  # FUNCTION_APP_NAME="$FUNCTION_APP_NAME" \
   CONTAINERAPP_NAME="$CONTAINERAPP_NAME" \
   python3 "${SCRIPT_DIR}/scripts/generate_dashboard.py" > "$dashboard_file"
 
@@ -711,7 +711,7 @@ create_log_analytics
 create_app_insights
 assign_roles
 build_images
-deploy_function
+# deploy_function
 deploy_fastapi
 configure_azuread_auth
 create_action_group
