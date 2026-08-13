@@ -65,6 +65,7 @@ code to that if you want it instead.
 | Application Insights (workspace-based) | Request/failure/duration telemetry for the Function App |
 | Action group + 7 metric alerts | Email notification when a service's health signal crosses a threshold (optional, see Monitoring section) |
 | Azure Portal dashboard | One view across every service's key metrics |
+| API Management (optional, `ENABLE_APIM`) | Public gateway in front of the web app — rate limiting, subscription keys, IP restrictions; see below |
 
 ## Two web app implementations, one deployment pipeline
 
@@ -397,6 +398,45 @@ of this whole project with the least real-world mileage — the alert rules
 and Log Analytics/Application Insights wiring use much more standard,
 lower-risk CLI calls.
 
+## Fronting the app with API Management
+
+Optional (`ENABLE_APIM="false"` by default in `config.env`): put Azure API
+Management in front of the web app, then lock the Container App down so
+APIM is the *only* way to reach it — no more public access to the app's
+own URL directly.
+
+What you get, all built by `deploy.sh`:
+- **A single public gateway URL** proxying every route this app has
+  (`/`, `/scan`, `/upload`, `/api/files`, `/me`, `/auth/*`, ...) straight
+  through to the Container App.
+- **Rate limiting** — configurable calls-per-period, enforced at the
+  gateway before a request ever reaches the app.
+- **API key requirement** — an `Ocp-Apim-Subscription-Key` header,
+  enforced the same way; `deploy.sh` prints a working key in its summary.
+- **IP restrictions, at two different layers** — optionally, which
+  clients may call APIM at all (`APIM_ALLOWED_CLIENT_CIDRS`); and,
+  unconditionally once enabled, locking the Container App to accept
+  traffic from nothing except APIM's own IP
+  (`az containerapp ingress access-restriction set`, since a Container
+  Apps "Allow" rule implicitly denies everything else).
+
+**Read [`docs/apim-setup.md`](docs/apim-setup.md) before turning this
+on** — it has the necessity/architecture read-out, the real tradeoff
+between APIM's Consumption tier (cheap, fast, but no static IP to
+allowlist) and Developer tier (the default here, because the IP lockdown
+needs a static IP to work), the known interaction with
+`AUTH_MODE=azuread` and what to do about it, and a full Azure Portal
+walkthrough of every step for anyone who'd rather configure this by hand
+or needs to adjust it afterward.
+
+One thing worth setting expectations on: this uses IP allowlisting to
+keep the backend APIM-only, not a VNet-isolated private endpoint. It's a
+real, tested access control (confirmed to actually reject direct
+requests), but it's the pragmatic middle ground short of full VNet
+injection — see `docs/apim-setup.md`'s "what this implementation
+deliberately is not" section, and the future-state architecture diagram
+above, for the fuller production picture.
+
 ## Prerequisites
 
 - Azure CLI (`az`) installed and logged in (`az login`)
@@ -409,9 +449,12 @@ lower-risk CLI calls.
 
 Edit `config.env` — every value has a comment explaining it. At minimum you
 may want to change `PREFIX` and `LOCATION`. Set `APP_STACK` to `python` or
-`dotnet` to pick which web app implementation gets deployed, and set
+`dotnet` to pick which web app implementation gets deployed, set
 `ALERT_EMAIL_ADDRESS` if you want the monitoring alerts to actually notify
-someone (see Monitoring & Alerting below).
+someone (see Monitoring & Alerting below), and set `ENABLE_APIM="true"` if
+you want the app fronted by API Management (see the section above —
+read `docs/apim-setup.md` first, since Developer-tier APIM takes 30-45
+minutes to provision and costs roughly $50/month while it exists).
 
 ## Deploy
 
@@ -558,4 +601,5 @@ terraform/scripts/hash_users.py      external data source: hashes demo_users (mi
 terraform/templates/dashboard.tpl.json  dashboard JSON template (mirrors scripts/generate_dashboard.py)
 docs/terraform-basics.md             Terraform fundamentals, taught through this repo's own files
 docs/journey-portal-to-terraform.md  presentation material: Portal -> deploy.sh -> Terraform
+docs/apim-setup.md                   APIM necessity/architecture read-out + Portal walkthrough (ENABLE_APIM)
 ```

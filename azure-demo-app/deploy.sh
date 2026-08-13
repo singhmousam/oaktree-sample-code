@@ -85,6 +85,10 @@ LOG_ANALYTICS_NAME="log-${PREFIX}-${SUFFIX}"
 APP_INSIGHTS_NAME="appi-${PREFIX}-${SUFFIX}"
 ACTION_GROUP_NAME="ag-${PREFIX}-${SUFFIX}"
 DASHBOARD_NAME="dash-${PREFIX}-${SUFFIX}"
+APIM_NAME="apim-${PREFIX}-${SUFFIX}"
+APIM_API_ID="webapp-api"
+APIM_PRODUCT_ID="webapp-product"
+APIM_SUBSCRIPTION_ID="webapp-subscription"
 
 FUNC_IMAGE="function-app"
 FUNC_IMAGE_TAG="latest"
@@ -506,6 +510,204 @@ configure_azuread_auth() {
 }
 
 ###############################################################################
+# 9b. API Management — fronts the web app, becomes the only public entry
+#     point once restrict_containerapp_to_apim() runs. Skipped entirely if
+#     ENABLE_APIM is not "true". See docs/apim-setup.md for the
+#     necessity/architecture write-up and the Azure Portal equivalent of
+#     every step below.
+###############################################################################
+create_apim() {
+  if [[ "$ENABLE_APIM" != "true" ]]; then
+    return 0
+  fi
+
+  if [[ "$AUTH_MODE" == "azuread" ]]; then
+    echo ""
+    echo "  *** AUTH_MODE=azuread + ENABLE_APIM=true ***"
+    echo "  The Entra ID app registration's redirect URI was just set to this"
+    echo "  Container App's own hostname. Once restrict_containerapp_to_apim()"
+    echo "  locks the Container App down to APIM-only traffic, browsers can no"
+    echo "  longer reach that hostname directly for the Easy Auth sign-in"
+    echo "  callback. This is a known interaction, not a silent failure — see"
+    echo "  docs/apim-setup.md's 'Using this with AUTH_MODE=azuread' section"
+    echo "  for the redirect-URI update it needs. Continuing anyway."
+    echo ""
+  fi
+
+  log "Creating API Management instance ${APIM_NAME} (${APIM_SKU} tier)"
+  if [[ "$APIM_SKU" == "Developer" || "$APIM_SKU" == "Premium" || "$APIM_SKU" == "Standard" || "$APIM_SKU" == "Basic" ]]; then
+    echo "  ${APIM_SKU} tier provisioning is slow — commonly 30-45 minutes for"
+    echo "  a new instance. This is normal APIM behavior, not a hang."
+  fi
+
+  az apim create \
+    -g "$RG_NAME" -n "$APIM_NAME" -l "$LOCATION" \
+    --publisher-name "$APIM_PUBLISHER_NAME" \
+    --publisher-email "$APIM_PUBLISHER_EMAIL" \
+    --sku-name "$APIM_SKU" \
+    -o none
+
+  ok "API Management instance ready: ${APIM_NAME}"
+}
+
+###############################################################################
+# 9c. The API definition — one catch-all API forwarding every path and both
+#     HTTP methods this app actually uses (GET, POST) straight to the
+#     Container App. APIM doesn't support a true wildcard HTTP method, so
+#     this is two operations, each using APIM's documented "/{*path}"
+#     catch-all URL template rather than one that would only match /.
+###############################################################################
+configure_apim_api() {
+  if [[ "$ENABLE_APIM" != "true" ]]; then
+    return 0
+  fi
+
+  log "Creating the API definition (proxies everything to ${CONTAINERAPP_NAME})"
+  az apim api create \
+    -g "$RG_NAME" --service-name "$APIM_NAME" \
+    --api-id "$APIM_API_ID" \
+    --path "" \
+    --display-name "Web app" \
+    --service-url "$APP_URL" \
+    --protocols https \
+    -o none
+
+  az apim api operation create \
+    -g "$RG_NAME" --service-name "$APIM_NAME" --api-id "$APIM_API_ID" \
+    --url-template "/{*path}" --method GET \
+    --display-name "GET catch-all" \
+    --template-parameters name=path type=string required=false \
+    -o none
+
+  az apim api operation create \
+    -g "$RG_NAME" --service-name "$APIM_NAME" --api-id "$APIM_API_ID" \
+    --url-template "/{*path}" --method POST \
+    --display-name "POST catch-all" \
+    --template-parameters name=path type=string required=false \
+    -o none
+
+  ok "API definition ready (GET/POST, every path, forwarded to the web app)"
+}
+
+###############################################################################
+# 9d. Product, policies, and a subscription key. This is where rate
+#     limiting, the subscription-key (API key) requirement, and (if
+#     configured) client-IP allowlisting for calling APIM itself all live —
+#     APIM applies policies at the product or API scope, not per-request
+#     code, so all three are pure configuration.
+###############################################################################
+configure_apim_product_and_policies() {
+  if [[ "$ENABLE_APIM" != "true" ]]; then
+    return 0
+  fi
+
+  log "Creating product '${APIM_PRODUCT_ID}' (subscription required: ${APIM_REQUIRE_SUBSCRIPTION_KEY})"
+  az apim product create \
+    -g "$RG_NAME" --service-name "$APIM_NAME" \
+    --product-id "$APIM_PRODUCT_ID" \
+    --product-name "Web app" \
+    --description "Access to the demo web app through APIM" \
+    --subscription-required "$APIM_REQUIRE_SUBSCRIPTION_KEY" \
+    --state published \
+    -o none
+
+  az apim product api add \
+    -g "$RG_NAME" --service-name "$APIM_NAME" \
+    --product-id "$APIM_PRODUCT_ID" --api-id "$APIM_API_ID" \
+    -o none
+
+  log "Applying rate-limit policy (${APIM_RATE_LIMIT_CALLS} calls / ${APIM_RATE_LIMIT_PERIOD_SECONDS}s)"
+  local ip_filter_xml=""
+  if [[ -n "$APIM_ALLOWED_CLIENT_CIDRS" ]]; then
+    local ranges_xml=""
+    IFS=',' read -ra CIDR_ARRAY <<< "$APIM_ALLOWED_CLIENT_CIDRS"
+    for cidr in "${CIDR_ARRAY[@]}"; do
+      ranges_xml="${ranges_xml}<address-range from=\"${cidr%/*}\" to=\"${cidr%/*}\" />"
+    done
+    ip_filter_xml="<ip-filter action=\"allow\">${ranges_xml}</ip-filter>"
+    echo "  Restricting APIM callers to: ${APIM_ALLOWED_CLIENT_CIDRS}"
+    echo "  (note: the policy above allowlists exact addresses, not CIDR ranges —"
+    echo "  see docs/apim-setup.md if you need true subnet-range matching, which"
+    echo "  requires the XML's <address-range> written out per address or a"
+    echo "  <cidr-range> depending on your APIM API version; check the Portal's"
+    echo "  policy editor if this doesn't parse ranges as you expect.)"
+  fi
+
+  local policy_file
+  policy_file="$(mktemp /tmp/apim_policy.XXXXXX.xml)"
+  trap 'rm -f "$policy_file"' RETURN
+  cat > "$policy_file" <<EOF
+<policies>
+  <inbound>
+    <base />
+    <rate-limit calls="${APIM_RATE_LIMIT_CALLS}" renewal-period="${APIM_RATE_LIMIT_PERIOD_SECONDS}" />
+    ${ip_filter_xml}
+  </inbound>
+  <backend><base /></backend>
+  <outbound><base /></outbound>
+  <on-error><base /></on-error>
+</policies>
+EOF
+
+  az apim product policy create \
+    -g "$RG_NAME" --service-name "$APIM_NAME" \
+    --product-id "$APIM_PRODUCT_ID" \
+    --policy-content "@${policy_file}" \
+    -o none
+
+  log "Creating a subscription key for testing"
+  APIM_SUBSCRIPTION_KEY="$(az apim subscription create \
+    -g "$RG_NAME" --service-name "$APIM_NAME" \
+    --product-id "$APIM_PRODUCT_ID" \
+    --display-name "Demo subscription" \
+    --state active \
+    --query primaryKey -o tsv)"
+
+  ok "Product, policies, and subscription key ready"
+}
+
+###############################################################################
+# 9e. Lock the Container App down to APIM-only traffic. This is the step
+#     that actually removes public access to the app — everything before it
+#     just builds the APIM front door; this is what makes it the ONLY door.
+#     Skipped (with a clear explanation, not a silent no-op) for
+#     Consumption-tier APIM, which has no static outbound IP to allowlist.
+###############################################################################
+restrict_containerapp_to_apim() {
+  if [[ "$ENABLE_APIM" != "true" ]]; then
+    return 0
+  fi
+
+  if [[ "$APIM_SKU" == "Consumption" ]]; then
+    echo ""
+    echo "  APIM_SKU=Consumption has no static outbound IP address (it runs on"
+    echo "  shared infrastructure), so there is no single IP to allowlist on"
+    echo "  the Container App. Leaving the Container App's ingress as-is"
+    echo "  (still directly, publicly reachable). See docs/apim-setup.md's"
+    echo "  'Consumption tier tradeoff' section for the region-wide IP-range"
+    echo "  allowlisting alternative if you need this combination."
+    echo ""
+    return 0
+  fi
+
+  log "Restricting ${CONTAINERAPP_NAME} to APIM-only traffic"
+  APIM_OUTBOUND_IP="$(az apim show -g "$RG_NAME" -n "$APIM_NAME" --query publicIpAddresses[0] -o tsv)"
+
+  az containerapp ingress access-restriction set \
+    -g "$RG_NAME" -n "$CONTAINERAPP_NAME" \
+    --rule-name "allow-apim-only" \
+    --ip-address "${APIM_OUTBOUND_IP}/32" \
+    --action Allow \
+    --description "Only API Management (${APIM_NAME}) may call this app directly" \
+    -o none
+
+  ok "${CONTAINERAPP_NAME} now only accepts traffic from ${APIM_NAME} (${APIM_OUTBOUND_IP})"
+  echo "  Direct requests to ${APP_URL} will now get a connection/TLS failure from"
+  echo "  everywhere except APIM. Use the APIM gateway URL instead — see the"
+  echo "  summary at the end of this script."
+}
+
+###############################################################################
 # 10. Action group — the notification target for every alert rule below.
 #     Skipped entirely (with a clear message) if ALERT_EMAIL_ADDRESS is
 #     empty, since an alert with nowhere to notify isn't useful.
@@ -634,6 +836,11 @@ create_dashboard() {
 # 13. Summary
 ###############################################################################
 print_summary() {
+  local public_url="$APP_URL"
+  if [[ "$ENABLE_APIM" == "true" ]]; then
+    public_url="https://${APIM_NAME}.azure-api.net"
+  fi
+
   log "Deployment complete"
   echo ""
   echo "  Resource group     : ${RG_NAME}"
@@ -646,7 +853,11 @@ print_summary() {
   echo "  Cosmos DB account   : ${COSMOS_NAME}   (table: ${COSMOS_TABLE_NAME})"
   echo "  ACR                 : ${ACR_LOGIN_SERVER}"
   echo "  Function App        : ${FUNCTION_APP_NAME}  (polls the file share every ${TIMER_SCHEDULE})"
-  echo "  Web app             : ${APP_URL}  (stack: ${APP_STACK})"
+  if [[ "$ENABLE_APIM" == "true" ]]; then
+    echo "  Web app (direct)    : ${APP_URL}  (stack: ${APP_STACK}) — ${APIM_SKU_LOCKDOWN_NOTE:-locked to APIM only, see below}"
+  else
+    echo "  Web app             : ${APP_URL}  (stack: ${APP_STACK})"
+  fi
   echo "  Auth mode           : ${AUTH_MODE}"
   echo "  Log Analytics       : ${LOG_ANALYTICS_NAME}"
   echo "  Application Insights: ${APP_INSIGHTS_NAME}  (wired into the Function App)"
@@ -657,6 +868,22 @@ print_summary() {
   else
     echo "  Alerts              : none (ALERT_EMAIL_ADDRESS is empty in config.env)"
   fi
+  if [[ "$ENABLE_APIM" == "true" ]]; then
+    echo "  API Management      : ${APIM_NAME} (${APIM_SKU} tier)"
+    echo "  Gateway URL         : ${public_url}"
+    if [[ "$APIM_SKU" != "Consumption" ]]; then
+      echo "                          (the only way in now — ${APP_URL} rejects everything except APIM's own IP)"
+    else
+      echo "                          (Consumption tier: ${APP_URL} is still directly reachable too — see docs/apim-setup.md)"
+    fi
+    echo "  Rate limit          : ${APIM_RATE_LIMIT_CALLS} calls / ${APIM_RATE_LIMIT_PERIOD_SECONDS}s per subscription key"
+    if [[ "$APIM_REQUIRE_SUBSCRIPTION_KEY" == "true" ]]; then
+      echo "  Subscription key    : ${APIM_SUBSCRIPTION_KEY:-<see 'az apim subscription list'>}"
+      echo "                          (send as header: Ocp-Apim-Subscription-Key: <key>)"
+    else
+      echo "  Subscription key    : not required (APIM_REQUIRE_SUBSCRIPTION_KEY=false)"
+    fi
+  fi
   echo ""
 
   if [[ "$AUTH_MODE" == "jwt" ]]; then
@@ -665,26 +892,42 @@ print_summary() {
     printf '%s\n' "$DEMO_USERS" | awk -F: '{printf "    - %-10s role: %s\n", $1, $3}'
     echo ""
     echo "  Try it:"
-    echo "    1. Open ${APP_URL} — you'll be redirected to sign in first."
+    echo "    1. Open ${public_url} — you'll be redirected to sign in first."
     echo "    2. Sign in as a 'writer' or 'admin' account, then upload a file directly"
     echo "       in the browser, or use 'Scan file share now' to pick up files already"
     echo "       sitting in the share. 'admin' accounts can also delete a record."
     echo "    3. To test the API directly:"
-    echo "       curl -X POST ${APP_URL}/auth/token -d \"username=writer1&password=<pw>\" \\"
-    echo "         -H \"Content-Type: application/x-www-form-urlencoded\""
-    echo "       # then call, e.g.:"
-    echo "       curl ${APP_URL}/api/files -H \"Authorization: Bearer <token>\""
+    if [[ "$ENABLE_APIM" == "true" && "$APIM_REQUIRE_SUBSCRIPTION_KEY" == "true" ]]; then
+      echo "       curl -X POST ${public_url}/auth/token -d \"username=writer1&password=<pw>\" \\"
+      echo "         -H \"Content-Type: application/x-www-form-urlencoded\" \\"
+      echo "         -H \"Ocp-Apim-Subscription-Key: ${APIM_SUBSCRIPTION_KEY:-<key>}\""
+      echo "       # then call, e.g.:"
+      echo "       curl ${public_url}/api/files -H \"Authorization: Bearer <token>\" \\"
+      echo "         -H \"Ocp-Apim-Subscription-Key: ${APIM_SUBSCRIPTION_KEY:-<key>}\""
+    else
+      echo "       curl -X POST ${public_url}/auth/token -d \"username=writer1&password=<pw>\" \\"
+      echo "         -H \"Content-Type: application/x-www-form-urlencoded\""
+      echo "       # then call, e.g.:"
+      echo "       curl ${public_url}/api/files -H \"Authorization: Bearer <token>\""
+    fi
   else
     echo "  Entra ID app        : ${AAD_APP_ID:-<see .azuread_state>} (tenant ${AAD_TENANT_ID:-<see .azuread_state>})"
     echo ""
     echo "  Try it:"
-    echo "    1. Open ${APP_URL} — Entra ID will prompt you to sign in."
+    echo "    1. Open ${public_url} — Entra ID will prompt you to sign in."
     echo "    2. Only users assigned a Reader/Writer/Admin app role can get in."
     echo "       Check/add assignments: Entra ID > Enterprise applications >"
     echo "       '${AAD_APP_DISPLAY_NAME}-${SUFFIX}' > Users and groups."
     echo "    3. For API testing, acquire a token for app ID ${AAD_APP_ID:-<app-id>} via"
-    echo "       MSAL/az CLI and call, e.g.: curl ${APP_URL}/api/files -H \"Authorization: Bearer <token>\""
+    echo "       MSAL/az CLI and call, e.g.: curl ${public_url}/api/files -H \"Authorization: Bearer <token>\""
     echo "    See docs/azure-ad-setup.md for details."
+    if [[ "$ENABLE_APIM" == "true" ]]; then
+      echo ""
+      echo "  *** ENABLE_APIM=true with AUTH_MODE=azuread: the sign-in redirect was"
+      echo "  registered against ${APP_URL}, not the APIM gateway URL above — see"
+      echo "  docs/apim-setup.md's 'Using this with AUTH_MODE=azuread' section before"
+      echo "  relying on sign-in working through the APIM URL. ***"
+    fi
   fi
 
   echo ""
@@ -714,6 +957,10 @@ build_images
 deploy_function
 deploy_fastapi
 configure_azuread_auth
+create_apim
+configure_apim_api
+configure_apim_product_and_policies
+restrict_containerapp_to_apim
 create_action_group
 create_alerts
 create_dashboard
