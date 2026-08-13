@@ -1,43 +1,5 @@
 # Fronting the app with API Management
 
-## What's actually happening today
-
-The Container App has a public FQDN (`https://ca-xxx.azurecontainerapps.io`). That URL *is* the app's only front door. Anyone who discovers it — via a leaked link, a port scan, GitHub history, whatever — can hit every endpoint directly: the login page, the upload endpoint, the delete endpoint, all of it. The only things standing between an anonymous request and your application logic are whatever the app code itself decided to check (JWT validity, role, etc.).
-
-## Why that's not good enough
-
-A few concrete gaps:
-
-- **No traffic control at all.** Nothing stops one client from hammering `/auth/login` thousands of times a second — there's no rate limit, no throttling, nothing. That's an open door to brute-forcing credentials or just running up your bill via unbounded Cosmos/Storage calls.
-- **No access control independent of the app.** Today, "is this caller allowed to talk to us" is a question only the application answers (via its own auth). There's no way to say "only these networks may even attempt a connection" without changing app code — the app and the network boundary are the same thing.
-- **No API key / client identification layer.** If you wanted to hand this API to a partner team or another service, there's currently no way to say "here's *your* key, here's what *you're* allowed to call" without building that into the app yourself.
-- **Every consumer talks straight to the backend.** If you ever need to change the backend (swap `fastapi_app` for `dotnet_app`, move regions, scale to multiple instances), every caller's URL breaks, because the URL *is* the backend.
-- **No single place to see traffic patterns**, block a bad actor, or roll out a policy change without touching and redeploying the application itself.
-
-In short: the app's own URL is doing double duty as both "the application" and "the security perimeter," and it's not built to be a perimeter.
-
-## What APIM fixes, specifically
-
-APIM sits in front and becomes the actual perimeter, so:
-
-- **Rate limiting** happens before a request ever reaches your code — a flood gets stopped at the gateway, not absorbed by the Function/Container App/Cosmos DB.
-- **API keys (subscription keys)** let you identify and control *who* is calling, independent of whatever auth mode (JWT or Entra ID) the app itself uses — a second, earlier layer of "prove you're allowed to even try."
-- **IP restrictions** let you say "only traffic from APIM may reach the backend at all" — the Container App's own URL stops being reachable by the public internet, full stop, regardless of what the app code does or doesn't check.
-- **One gateway URL** decouples callers from the backend's actual identity — you can change stacks, scale, or move the backend without every consumer's integration breaking.
-- **Central policy enforcement** — one place to see traffic, add a new restriction, or cut off an abusive caller, without touching or redeploying application code.
-
-## Why this is the production-grade pattern, not just extra plumbing
-
-Every real API-facing product you've used does this — the backend is never the thing the public internet talks to directly. Enterprises standardize on a gateway specifically because:
-
-- Security policy shouldn't live inside N different application codebases, each maybe getting it slightly wrong — put it in one place, enforced consistently, audited once.
-- The backend should be free to change (rewrite, rescale, relocate) without being a breaking change for every consumer.
-- Compliance and governance usually *require* a demonstrable perimeter — "our services aren't directly internet-addressable" is a real checkbox in most enterprise security reviews, and right now this app fails it.
-
-That's the gap APIM closes here — it turns "an app with a public URL and some internal checks" into "a governed API with an actual front door," which is the baseline expectation for anything beyond a demo.
-
-
-## Implementation Chnages
 This covers `ENABLE_APIM=true` in `config.env`: a quick read-out on why
 you'd put APIM in front of this app at all, exactly what `deploy.sh` sets
 up, and a full Azure Portal walkthrough of the same steps — useful if you
@@ -46,7 +8,13 @@ something after the fact.
 
 ## Quick read-out: why APIM here
 
-The Container App's URL is the app. Anyone who
+**Scope note:** this is implemented in `deploy.sh` only, not yet in the
+Terraform configuration (`terraform/`) — an honest gap, not an oversight
+to gloss over. The `azurerm_api_management`, `azurerm_api_management_api`,
+`azurerm_api_management_product`, and `azurerm_api_management_policy`
+Terraform resources cover the same ground if you want to port this over.
+
+**What changes:** today, the Container App's URL is the app. Anyone who
 finds that URL can call it directly. With APIM in front, the Container
 App becomes a private implementation detail — the only public URL is
 APIM's, and the Container App's own URL is locked down to accept traffic

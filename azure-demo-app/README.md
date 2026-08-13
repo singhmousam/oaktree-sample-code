@@ -437,6 +437,26 @@ injection — see `docs/apim-setup.md`'s "what this implementation
 deliberately is not" section, and the future-state architecture diagram
 above, for the fuller production picture.
 
+### Onboarding one endpoint into an APIM you already have
+
+`docs/apim-setup.md` above is the "create an APIM and wire everything up
+via `deploy.sh`" path. If you already have an APIM instance (from
+`deploy.sh`, the Portal, or a shared org instance) and want to add this
+app's endpoint into it **incrementally** — reachable first, then
+IP-restricted, then rate-limited, then key-protected, each stage
+verified before moving to the next — see
+**[`docs/apim-endpoint-onboarding.md`](docs/apim-endpoint-onboarding.md)**.
+It also covers:
+
+- **`scripts/call_apim_endpoint.py`** — a small Python client for testing
+  each stage (subscription key, bearer token, POST bodies, and a
+  `--repeat` flag for a quick manual rate-limit smoke test) without
+  hand-typing `curl` commands with several headers.
+- **`locust/`** — a [Locust](https://locust.io) load test for proving the
+  rate-limit policy holds under real concurrent load, not just a single
+  `curl` loop from one IP. Includes a note on what a single-machine test
+  actually measures when the rate limit is keyed by source IP.
+
 ## Prerequisites
 
 - Azure CLI (`az`) installed and logged in (`az login`)
@@ -602,4 +622,7 @@ terraform/templates/dashboard.tpl.json  dashboard JSON template (mirrors scripts
 docs/terraform-basics.md             Terraform fundamentals, taught through this repo's own files
 docs/journey-portal-to-terraform.md  presentation material: Portal -> deploy.sh -> Terraform
 docs/apim-setup.md                   APIM necessity/architecture read-out + Portal walkthrough (ENABLE_APIM)
+docs/apim-endpoint-onboarding.md     staged runbook: add an endpoint to an EXISTING APIM, one capability at a time
+scripts/call_apim_endpoint.py        Python test client for the staged onboarding runbook above
+locust/                              load test proving the rate-limit policy holds under concurrent load
 ```
