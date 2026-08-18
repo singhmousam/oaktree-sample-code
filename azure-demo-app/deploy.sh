@@ -954,7 +954,7 @@ create_log_analytics
 create_app_insights
 assign_roles
 build_images
-deploy_function
+# deploy_function
 deploy_fastapi
 configure_azuread_auth
 create_apim
