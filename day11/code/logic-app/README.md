@@ -34,6 +34,19 @@ as `func start`'s console output, but for a low-code workflow instead of code.
 az group delete --name rg-oaktree-logicapp-dev --yes --no-wait
 ```
 
+# CLI Commands
+```bash
+# All resources in a resource group
+az resource list --resource-group rg-oaktree-dev --output table
+
+# Access by user/app
+az role assignment list --assignee <user-upn-or-object-id> --all --output table
+
+# Access by resource
+az role assignment list --scope <resource-id> --output table
+```
+
+
 ## References
 - Logic Apps CLI quickstart: `https://learn.microsoft.com/azure/logic-apps/quickstart-logic-apps-azure-cli`
 - Workflow Definition Language schema: `https://learn.microsoft.com/azure/logic-apps/logic-apps-workflow-definition-language`
