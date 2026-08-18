@@ -1,0 +1,42 @@
+{
+  "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {},
+  "triggers": {
+    "manual": {
+      "type": "Request",
+      "kind": "Http",
+      "inputs": {
+        "schema": {
+          "type": "object",
+          "properties": {
+            "fileName": { "type": "string" },
+            "uploadedBy": { "type": "string" },
+            "contentSizeBytes": { "type": "integer" }
+          },
+          "required": ["fileName", "uploadedBy"]
+        }
+      }
+    }
+  },
+  "actions": {
+    "Compose_summary": {
+      "type": "Compose",
+      "inputs": "@{if(greater(coalesce(triggerBody()?['contentSizeBytes'], 0), 5000000), concat(triggerBody()?['fileName'], ' is larger than 5MB — flagging for manual review'), concat(triggerBody()?['fileName'], ' received — within normal size range'))}"
+    },
+    "Response": {
+      "type": "Response",
+      "runAfter": { "Compose_summary": ["Succeeded"] },
+      "inputs": {
+        "statusCode": 200,
+        "body": {
+          "fileName": "@{triggerBody()?['fileName']}",
+          "uploadedBy": "@{triggerBody()?['uploadedBy']}",
+          "note": "@{outputs('Compose_summary')}",
+          "processedAtUtc": "@{utcNow()}"
+        }
+      }
+    }
+  },
+  "outputs": {}
+}

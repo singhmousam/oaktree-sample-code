@@ -1,0 +1,163 @@
+// ============================================================================
+// KQL (Kusto Query Language) reference — Application Insights / Log Analytics
+// Day 11 deep-dive · OakTree Cloud Engineering Capability Program
+//
+// Run these in: Application Insights → Logs, or Log Analytics workspace → Logs.
+// They assume the structured logging + correlation ID pattern built into
+// every app in this program (Positions API, Review web app, Sign-in demo) —
+// each request carries an X-Correlation-Id that shows up in customDimensions.
+// ============================================================================
+
+
+// ---------------------------------------------------------------------------
+// 1. Anatomy of a KQL query — read this one line at a time
+// ---------------------------------------------------------------------------
+// table
+//   | where <filter>              -- keep only matching rows
+//   | summarize <aggregation>      -- collapse rows into aggregates
+//   | order by <column>            -- sort
+//   | project <columns>            -- choose which columns to keep
+//
+// Data flows top to bottom through the pipe (|) — each stage receives the
+// previous stage's output. Order matters: filter early to shrink the data
+// before summarizing.
+
+
+// ---------------------------------------------------------------------------
+// 2. Requests — the most common first query: "what's failing right now?"
+// ---------------------------------------------------------------------------
+requests
+| where timestamp > ago(1h)
+| summarize total = count(), failed = countif(success == false) by name
+| extend failureRate = round(100.0 * failed / total, 1)
+| where total > 5
+| order by failureRate desc
+
+
+// A narrower version: only the failures themselves, with enough detail to
+// start investigating.
+requests
+| where timestamp > ago(1h)
+| where success == false
+| project timestamp, name, resultCode, duration, operation_Id
+| order by timestamp desc
+| take 50
+
+
+// ---------------------------------------------------------------------------
+// 3. Exceptions — group by type to spot the same bug firing repeatedly
+// ---------------------------------------------------------------------------
+exceptions
+| where timestamp > ago(24h)
+| summarize occurrences = count() by type, outerMessage
+| order by occurrences desc
+
+
+// The full detail for one specific exception type once you've found it above
+exceptions
+| where timestamp > ago(24h)
+| where type == "InvalidTransitionError"       // swap in whatever type you found
+| project timestamp, outerMessage, operation_Id, customDimensions
+| order by timestamp desc
+
+
+// ---------------------------------------------------------------------------
+// 4. Dependencies — calls this app makes outward (Cosmos DB, Storage, HTTP)
+// ---------------------------------------------------------------------------
+dependencies
+| where timestamp > ago(1h)
+| where duration > 1000                          // slower than 1 second
+| project timestamp, name, target, duration, success, resultCode
+| order by duration desc
+| take 25
+
+
+// Which downstream dependency fails most often — good for spotting the
+// exact scenario the Day 9 retry/circuit-breaker code was built to handle
+dependencies
+| where timestamp > ago(24h)
+| summarize calls = count(), failed = countif(success == false) by target
+| extend failureRate = round(100.0 * failed / calls, 1)
+| order by failureRate desc
+
+
+// ---------------------------------------------------------------------------
+// 5. Performance percentiles — averages hide the worst experience; percentiles don't
+// ---------------------------------------------------------------------------
+requests
+| where timestamp > ago(1h)
+| summarize p50 = percentile(duration, 50),
+            p95 = percentile(duration, 95),
+            p99 = percentile(duration, 99)
+  by name
+| order by p99 desc
+
+
+// ---------------------------------------------------------------------------
+// 6. Correlation ID tracing — follow ONE request across every log line and
+// every downstream call it touched (this is the entire point of the
+// correlation-id middleware built on Day 9)
+// ---------------------------------------------------------------------------
+let targetCorrelationId = "PASTE-A-CORRELATION-ID-HERE";
+union traces, requests, dependencies, exceptions
+| where tostring(customDimensions.CorrelationId) == targetCorrelationId
+   or operation_Id == targetCorrelationId
+| project timestamp, itemType, name, message = coalesce(message, outerMessage, name), operation_Id
+| order by timestamp asc
+
+
+// ---------------------------------------------------------------------------
+// 7. Trending over time — render as a chart, not just a table
+// ---------------------------------------------------------------------------
+requests
+| where timestamp > ago(24h)
+| summarize failed = countif(success == false), total = count() by bin(timestamp, 1h)
+| extend failureRate = round(100.0 * failed / total, 1)
+| render timechart
+
+
+// ---------------------------------------------------------------------------
+// 8. Turning a query into an alert (concept, not runnable KQL)
+// ---------------------------------------------------------------------------
+// Any query that returns rows can back an Azure Monitor alert rule:
+//   Application Insights -> Alerts -> Create -> Alert rule
+//   -> Condition: Custom log search -> paste a query like #2 above
+//   -> Threshold: e.g. "greater than 0 results"
+//   -> Action group: who/what gets notified (email, Teams webhook, ITSM ticket)
+// This is how the SLI/SLO material from Day 9 becomes something that
+// actually pages someone instead of sitting in a dashboard nobody watches.
+
+
+// ============================================================================
+// 9. Access monitoring — sign-in & audit logs (lighter treatment, lower priority)
+// Requires the Entra ID sign-in/audit logs diagnostic setting sent to this
+// same Log Analytics workspace (Entra ID -> Diagnostic settings).
+// ============================================================================
+
+// Who signed in, from where, and whether it succeeded
+SigninLogs
+| where TimeGenerated > ago(24h)
+| project TimeGenerated, UserPrincipalName, AppDisplayName, IPAddress, ResultType, Location = tostring(LocationDetails.city)
+| order by TimeGenerated desc
+| take 50
+
+
+// Failed sign-ins grouped by user — a simple starting point for spotting
+// unusual activity (repeated failures, unfamiliar locations)
+SigninLogs
+| where TimeGenerated > ago(7d)
+| where ResultType != "0"                         // non-zero = failed
+| summarize failedAttempts = count() by UserPrincipalName, ResultDescription
+| order by failedAttempts desc
+
+
+// Control-plane changes — who created/modified/deleted an Azure resource
+// (this is the Azure Activity Log, a different table from the sign-in logs
+// above — sign-in logs are "who authenticated", Activity Log is "who did
+// what to a resource")
+AzureActivity
+| where TimeGenerated > ago(24h)
+| where ActivityStatusValue == "Success"
+| project TimeGenerated, Caller, OperationNameValue, ResourceGroup, _ResourceId
+| order by TimeGenerated desc
+| take 50
