@@ -1,4 +1,4 @@
-# Logic Apps — quick example
+# Logic Apps - quick example
 **Day 11 deep-dive · OakTree Cloud Engineering Capability Program**
 
 A minimal, connector-auth-free Logic App: an HTTP-triggered workflow that
